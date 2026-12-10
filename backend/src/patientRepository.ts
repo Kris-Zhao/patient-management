@@ -5,7 +5,7 @@ import { firestore } from './firestore.js';
 const patients = firestore.collection('patients');
 
 function readPatient(document: DocumentSnapshot): Patient {
-  const { firstName, middleName, lastName, dateOfBirth, status, address } = document.data() as PatientFields;
+  const { firstName, middleName = '', lastName, dateOfBirth, status, address } = document.data() as PatientFields;
   return { id: document.id, firstName, middleName, lastName, dateOfBirth, status, address };
 }
 

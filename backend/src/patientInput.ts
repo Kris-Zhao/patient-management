@@ -7,17 +7,17 @@ export function readPatientFields(body: unknown): PatientFields | null {
   const patientStatus = patientStatuses.find((allowedStatus) => allowedStatus === status);
 
   if (
-    typeof firstName !== 'string' || !firstName.trim() ||
+    typeof firstName !== 'string' ||
     typeof middleName !== 'string' ||
-    typeof lastName !== 'string' || !lastName.trim() ||
+    typeof lastName !== 'string' ||
     typeof dateOfBirth !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) ||
     !patientStatus ||
-    typeof address !== 'string' || !address.trim()
+    typeof address !== 'string'
   ) {
     return null;
   }
 
-  return {
+  const fields = {
     firstName: firstName.trim(),
     middleName: middleName.trim(),
     lastName: lastName.trim(),
@@ -25,4 +25,6 @@ export function readPatientFields(body: unknown): PatientFields | null {
     status: patientStatus,
     address: address.trim(),
   };
+  if (!fields.firstName || !fields.lastName || !fields.address) return null;
+  return fields;
 }

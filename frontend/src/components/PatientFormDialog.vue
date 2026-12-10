@@ -83,12 +83,14 @@ async function save() {
           <InputText id="dateOfBirth" v-model="fields.dateOfBirth" type="date" required fluid />
         </div>
         <div class="form-field form-field-wide">
-          <label for="status">Status</label>
+          <label id="status-label" for="status">Status</label>
           <Select
             v-model="fields.status"
             input-id="status"
+            aria-labelledby="status-label"
             :options="[...patientStatuses]"
             placeholder="Select status"
+            append-to="self"
             :disabled="saving"
             fluid
           />

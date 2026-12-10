@@ -65,10 +65,11 @@ it('opens an empty form and prepends a confirmed create without refetching the l
     await flushPromises();
 
     const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog?.textContent).toContain('Add Patient');
-    expect([...dialog!.querySelectorAll('input, textarea')].map((input) => (input as HTMLInputElement).value))
+    if (!dialog) throw new Error('Could not find Add Patient dialog');
+    expect(dialog.textContent).toContain('Add Patient');
+    expect([...dialog.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].map((input) => input.value))
       .toEqual(['', '', '', '', '']);
-    expect(dialog?.textContent).toContain('Select status');
+    expect(dialog.textContent).toContain('Select status');
 
     fillInput('firstName', fields.firstName);
     fillInput('lastName', fields.lastName);
@@ -76,13 +77,13 @@ it('opens an empty form and prepends a confirmed create without refetching the l
     fillInput('address', fields.address);
     document.querySelector<HTMLElement>('[role="combobox"]')?.click();
     await flushPromises();
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    const option = [...dialog.querySelectorAll<HTMLElement>('[role="option"]')]
       .find((element) => element.textContent === 'Inquiry');
-    expect(option).toBeDefined();
-    option!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    if (!option) throw new Error('Could not find Inquiry in the status menu');
+    option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     await flushPromises();
     expect(document.querySelector('[role="combobox"]')?.textContent).toContain('Inquiry');
-    expect(dialog!.querySelector('form')?.checkValidity()).toBe(true);
+    expect(dialog.querySelector('form')?.checkValidity()).toBe(true);
     button('Save').click();
     await flushPromises();
 
