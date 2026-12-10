@@ -29,13 +29,13 @@ The care provider is the only user role.
 
 Allowed statuses: `Inquiry`, `Onboarding`, `Active`, `Churned`.
 
-Each patient has a unique Firestore-generated document ID, exposed as `id` in API responses. The ID is not editable. Each document also stores an immutable, server-generated `createdAt` Firestore timestamp. This is internal metadata, not an editable patient field or a displayed field. Seed records must include it.
+Each patient has a unique, immutable Firestore document ID, exposed as `id` in API responses. API-created patients use the creation operation's UUID as the document ID, and seeded patients use fixed `seed-` IDs. Every record, including seed records, has an immutable, server-generated `createdAt` Firestore timestamp. Only the backend uses this timestamp.
 
 ### Assumptions
 
 - Middle name is optional; other patient fields are required. Normalize missing or blank middle names to an empty string when saving.
 - Address is a single free-text field for the MVP.
-- Date of birth is a calendar date, not a timestamp, and cannot be in the future.
+- Date of birth is a calendar date and cannot be in the future. The date picker and client-side validation use the browser's local date as today. Server-side validation uses the Node.js process's local date as today and is authoritative. Use native JavaScript `Date` and simple TypeScript functions for date handling. See [ADR 0002](docs/adr/0002-store-date-of-birth-as-a-calendar-date.md) for the date representation rationale.
 - The application is used locally by a trusted care provider. Authentication and authorization are outside the MVP scope.
 
 ### Patient Lifecycle and Record Retention
@@ -62,12 +62,13 @@ Each patient has a unique Firestore-generated document ID, exposed as `id` in AP
 ### Patient List Ordering and State Updates
 
 - Display patients in reverse chronological order of creation (newest first).
-- After a successful create operation, convert the returned patient into a summary, prepend it to the local list, navigate to the first page, and close the dialog.
+- After a confirmed create (201 or 200), convert the returned patient into a summary, prepend it to the local list once by ID, navigate to the first page, and close the dialog.
 - After a successful edit operation, replace the existing summary by its unique ID without changing its position, preserve the current page, and close the dialog.
 - Maintain patient summaries in Vue reactive state using `ref()`.
 - Update the reactive patient list with a new array after a successful create or edit operation so the DataTable and paginator reflect the changes.
 - Do not refetch the entire patient list after a successful create or edit operation.
-- Do not update local state until the backend confirms a successful save. On failure, keep the dialog open, preserve entered values, and leave the list and page unchanged. Cancel also leaves the list and page unchanged.
+- Update the list from a save only after the backend confirms it. On failure, keep the dialog open, preserve entered values, and leave the list and page unchanged. Cancel leaves the list and page unchanged except when canceling an unconfirmed create.
+- After canceling an unconfirmed create, immediately attempt one refresh through the existing patient list request. If it fails, keep the current list and page, tell the user that the list may be out of date, and offer a Retry Refresh action that repeats the same request. Use one request per attempt, with no automatic retries, polling, or network status listeners.
 - View does not change the list or pagination state. Continue fetching fresh details on every View or Edit action.
 - Do not implement optimistic updates or real-time synchronization.
 
@@ -129,21 +130,28 @@ Firestore Emulator
 | Method | Endpoint | Purpose | Success status |
 | --- | --- | --- | --- |
 | GET | `/api/patients` | List patients | 200 |
-| POST | `/api/patients` | Create patient | 201 |
+| POST | `/api/patients` | Create patient with a request idempotency key | 201 on initial creation, 200 on replay |
 | GET | `/api/patients/:id` | View patient details | 200 |
 | PUT | `/api/patients/:id` | Update patient information | 200 |
 
-- `GET /api/patients` returns all patient summaries for client-side pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, with a deterministic document ID tie-breaker for equal timestamps. Generate `createdAt` on the server when creating a record and never change it during edits. Do not accept it from the client or include it in API responses.
+- `GET /api/patients` returns all patient summaries for client-side pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, with a deterministic document ID tie-breaker for equal timestamps. Exclude `createdAt` from API responses.
 - Use consistent full-name formatting on both the frontend and backend. Trim name fields, omit blank middle names, and join the remaining name parts with a single space. Do not persist a redundant full-name field.
 - `GET /api/patients/:id` returns the complete patient record, including `id` and all patient fields. Fetch this endpoint each time View or Edit is selected; do not use the list summary as the detail record.
-- Return JSON responses and consistent JSON error messages.
+- Return JSON responses. Error responses use `{ message: string, fieldErrors?: Record<string, string> }`. For a 400 response with validation errors tied to known editable fields, use `fieldErrors` to map each field name to its inline message. For malformed JSON, unknown fields, missing or invalid idempotency keys, 404 responses, and 500 responses, return `message` only. In the form, display field errors next to their inputs and show `message` as a general error when `fieldErrors` is absent.
 - Return 400 for invalid input, 404 for a missing patient, and 500 for unexpected server errors.
-- Use PUT to update an existing patient. The request must contain all required editable patient fields; omitted or blank middle names are normalized to an empty string. Accept only known editable fields.
-- Reuse the same TypeScript validation and normalization function for create and update requests. Treat the request body as unknown input and check that it is a non-null, non-array object containing only allowed editable fields with valid runtime types before using or persisting it. Preserve the existing document ID and `createdAt` on update. Return 404 if the patient does not exist; do not create a new patient through PUT.
+- Use PUT to update an existing patient. Return 404 if the patient does not exist. Preserve the existing document ID and `createdAt`.
+- When multiple edits target the same patient, the last successful Firestore write determines all editable fields. Apply each PUT as a complete edit, without per-field merging or version checks.
+- Reuse the same TypeScript validation and normalization function for POST and PUT bodies. Require a non-null, non-array object containing all required editable fields, with valid runtime types and only known editable fields. Normalize an omitted or blank middle name to an empty string.
 - Return the created or updated patient on successful writes.
 - Trim text fields and reject whitespace-only required values. Validate actual calendar dates and the allowed status values on the server.
 - Keep date-of-birth values as YYYY-MM-DD strings throughout the API and database. Preserve calendar dates without timezone conversion.
 - Use centralized Express error handling; do not expose stack traces or sensitive internal details to clients.
+
+### Create Patient Request Idempotency
+
+- `POST /api/patients` requires a UUID in the `Idempotency-Key` request header. Return 400 if the header is missing or invalid. The JSON body continues to accept only editable patient fields. PUT does not require an idempotency key.
+- Use the validated UUID as the document ID in the existing patient collection and call Firestore `create()` with the validated patient data and server-generated `createdAt`. The creation path requires no additional collection, transaction, or third-party dependency. See [ADR 0001](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the rationale.
+- Return 201 and the created patient on the first successful write. If `create()` reports that the document already exists after validation, return 200 with the current patient and leave the document unchanged, even when the request body differs from the stored fields. A replay does not produce a 409. Distinct UUIDs represent separate operations, including when the patient data is identical.
 
 ## 6. UI/UX Requirements
 
@@ -153,14 +161,15 @@ Firestore Emulator
 - Display the combined full name and a PrimeVue Tag with a meaningful status label. Do not display date of birth, address, or internal patient ID in the table.
 - Provide separate View and Edit buttons for each row and an Add Patient button above the table.
 - Identify records by their unique patient ID, never by name. Identical names are possible; the care provider can inspect full details to distinguish them.
+- While a patient list request is pending, disable Add Patient and Edit so a list response cannot overwrite a confirmed local save. Keep View and pagination available for records already loaded. Restore Add Patient and Edit when the request succeeds or fails.
 
-- Use PrimeVue DataTable's built-in paginator below the patient table with a fixed page size of 10.
-- Use the default paginator layout, labels, and navigation controls without custom templates. Do not configure a page size selector. Rely on the built-in behavior for empty lists and navigation boundaries.
+- Place the built-in paginator below the table and follow the pagination rules in Section 2.
 
 ### Patient Details Dialog
 
 - Open a read-only PrimeVue Dialog when View is selected.
 - Fetch the complete record via `GET /api/patients/:id` on every opening. Show loading and error states rather than presenting incomplete or stale details.
+- For both View and Edit, use the native `AbortController` to cancel the detail request when the dialog closes or a new detail request supersedes it. Allow only the current dialog's request to update its data, loading state, or error state, including when an older request settles after cancellation. Keep request handling explicit and local, using the existing API module and no additional dependencies or request management abstraction.
 - Display first name, middle name (if absent, indicate that it is not provided), last name, date of birth, status, and address. Do not display the internal ID.
 - Provide a Close action.
 
@@ -174,9 +183,12 @@ Firestore Emulator
 - Do not introduce additional form management libraries.
 - Start with an empty form in create mode. In edit mode, fetch the complete record via `GET /api/patients/:id` and prefill the form before allowing edits.
 - Provide Save and Cancel actions. Cancel before submission must not persist changes.
-- When converting between date picker values and YYYY-MM-DD strings, preserve local calendar components rather than using UTC serialization.
-- While a save request is pending, prevent duplicate submissions and temporarily disable form editing and dialog dismissal, including Cancel, Escape, the close button, and backdrop clicks. Re-enable normal dialog interaction if saving fails and preserve all entered values.
-- After a successful save, update the local patient summaries from the returned patient record and close the dialog. Follow the create/edit ordering and pagination rules in Section 2; do not refetch the list. Keep the dialog open and preserve entered values if saving fails.
+- Preserve local calendar components when converting date picker values to and from the date-of-birth API format in Section 5. Use no date-handling library.
+- While a save request is pending, prevent duplicate submissions and temporarily disable form editing and dialog dismissal, including Cancel, Escape, the close button, and backdrop clicks. Preserve input on failure and restore the actions appropriate to the outcome.
+- Generate a UUID for each new Create Patient operation. Treat a network failure or a 500 create response as an unconfirmed outcome. Show the preserved values in a read-only dialog with Retry and Cancel. Retry sends the original request body and UUID. Keep retry data in the current page's Vue reactive state and discard it when the dialog closes or the page reloads.
+- On a 400 validation error, restore editing. Submit corrected create values with a new UUID. If an unexpected 409 arrives, show an explicit conflict message and preserve the entered values.
+- Warn the user that the record may already have been saved before they cancel an unconfirmed create. Cancel closes the dialog without undoing the write. Follow the list refresh rule in Section 2.
+- Follow the list and dialog update rules in Section 2 after a confirmed save.
 
 ### General UI Quality
 
@@ -219,31 +231,42 @@ Firestore Emulator
 Prioritize focused tests over broad coverage targets. Verify that:
 
 - A valid patient can be created and retrieved from Firestore.
+- With Supertest and the Firestore Emulator, submit the same valid POST body and UUID sequentially and concurrently. Verify that each same-key group yields exactly one 201, with 200 responses returning the same patient ID, one stored document, and an unchanged `createdAt`. Replay a UUID with different valid fields and verify the response returns the current record without changing it. Verify that missing or invalid keys return 400 and that identical patient data submitted under distinct UUIDs creates separate records.
 - The list API returns only `id`, `fullName`, and `status` per patient, and the detail API returns all patient fields.
 - The table displays only Full Name, Status, and Actions; absent middle names do not produce extra spaces, and each row has View and Edit buttons.
 - View opens a read-only dialog and fetches the full record on each opening; all patient fields are displayed.
-- Edit fetches the full record and opens a prefilled form; Create opens the shared form with empty fields. Cancel does not persist changes.
+- In component tests, open one patient's details, close the dialog, and open another patient's details. Verify the older request was aborted. Settle it after the current response to verify it cannot overwrite the displayed data, and reject it while the current request is pending to verify it cannot clear loading or display an error.
+- Edit fetches the full record and opens a prefilled form. Create opens the shared form with empty fields. Cancel before submission sends no write request.
 - View and Edit target the correct unique ID even when multiple patients have identical names.
 - The list API returns patients newest first, including after a browser refresh. All records have a server-generated `createdAt` that remains unchanged on edit.
 - Successful creates prepend the new summary, navigate to page one, and update the paginator (including when creating an eleventh record).
 - Successful edits replace the matching summary by ID without moving it or changing the current page.
-- Successful saves close the dialog without another list GET request. Failed saves preserve form values, list contents, and page position, and provide error feedback. Cancel leaves local state unchanged.
+- Successful saves close the dialog without another list GET request. Failed saves preserve form values, list contents, and page position, and provide error feedback. An ordinary Cancel leaves local state unchanged.
+- In component tests, cover both a network failure and a 500 create response. Verify the form stays visible and read-only with Retry and Cancel actions and that the list and page are preserved. Retry and verify the same UUID and original request body are sent. On a 200 replay response, verify the dialog closes and the returned patient appears once in the list, without a list refetch. Verify a new creation operation uses a different UUID.
+- Verify 400 field errors appear next to the relevant inputs, and message-only errors appear as general feedback. For create validation failures, verify editing resumes and the corrected submission sends a new UUID. Simulate an unexpected 409 to verify the conflict message.
+- When canceling an unconfirmed create, verify the user sees that the record may already have been saved, the dialog closes without a write request, and one immediate list GET is sent. If it fails, verify that the existing list and page remain visible with a stale-data warning. Verify that Retry Refresh sends one new list GET and that a successful response updates the visible records and clears the warning.
+- While a list refresh is pending, verify Add Patient and Edit are disabled and that the user can still view and paginate the loaded records. Verify Add Patient and Edit become available again after either a successful or failed refresh.
 - Pagination uses a fixed page size of 10 patients, with no page size selector.
 - The default PrimeVue paginator displays the correct records for each page, including partial last pages and empty lists. Its built-in navigation respects page boundaries. No custom page report, navigation template, or empty-list pagination text is required.
 - Pagination includes `Churned` patients and remains consistent after creating or editing a patient.
-- Editing a patient persists changes and displays the updated information.
+- Editing a patient persists changes and displays the updated information. Submit two complete edits based on the same starting record and verify the last successful write determines all editable fields.
 - Invalid names, dates, statuses, missing required fields, incorrect runtime field types, non-object request bodies, and unknown fields are rejected by server-side validation.
 - Optional middle names are accepted. Missing or blank middle names are stored and returned as an empty string; an existing middle name can be cleared through PUT.
 - Full-name formatting is consistent between the list API and local state updates, including whitespace and blank middle names.
-- POST and PUT apply the same validation rules; PUT requires all required editable fields, preserves the ID and `createdAt`, and never creates a missing patient.
-- Date-of-birth values remain unchanged when creating, viewing, and editing across timezones.
-- While saving, duplicate submissions, form edits, Cancel, Escape, the close button, and backdrop dismissal are disabled; a failed save restores normal interaction and retains input.
+- POST and PUT apply the same patient body validation rules. PUT preserves the ID and `createdAt` and never creates a missing patient.
+- Date-of-birth values remain unchanged when creating, viewing, and editing across timezones. Test that the local calendar date is accepted and the next local day is rejected near midnight in different timezones. Verify leap-day handling for both a leap year and a non-leap year.
+- While saving, duplicate submissions, form edits, Cancel, Escape, the close button, and backdrop dismissal are disabled. A failed save retains the inputs and restores the actions appropriate to its outcome.
 - Changing a patient's status to `Churned` preserves the record, keeps it visible in the patient list, and allows subsequent viewing and editing.
 - Missing patient IDs return 404.
 - Loading, empty, and error states work correctly.
-- Saved data remains available after a page refresh and can be retained across normal emulator restarts using import/export.
+- Saved data remains available after a page refresh and can be retained across normal emulator restarts using import/export. A page refresh discards any unconfirmed create's retry data, so a subsequent submission uses a new UUID.
+- Verify that rerunning the seed command fills in missing seed records and preserves existing records, including their edited values and original `createdAt`. Seeded patients can be viewed and edited through the same API as API-created patients.
 
 Use Vitest for both frontend and backend tests. Use Vue Test Utils for frontend component tests. Use Supertest for HTTP API tests. Cover core API behavior and validation with automated tests. Add focused frontend tests for important form behavior, local state updates, and pagination where practical. Use fictional test data and isolate test data from the local development collection or project.
+
+Mount the real PrimeVue `DataTable` and `Dialog` in component tests that exercise pagination and dialog behavior. Mock the frontend Patient API module to control responses and request timing without starting the backend. Use the Supertest integration suite for real HTTP handling and Firestore writes.
+
+Run the Supertest integration suite against a temporary Firestore Emulator on a dedicated test port with a separate demo project. The backend test command starts the emulator with empty data and stops it after the suite finishes, including when tests fail. Keep test data separate from development seeds and emulator imports and exports.
 
 Run relevant tests, type checks, and builds before considering the MVP complete.
 
@@ -252,8 +275,9 @@ Run relevant tests, type checks, and builds before considering the MVP complete.
 - Provide root-level npm scripts for installing or managing dependencies and starting the frontend, backend, and Firestore Emulator with minimal manual steps.
 - Use Vite for the frontend development server and production build.
 - Document the required Node.js and Java versions, installation steps, startup commands, local URLs, frontend and backend test commands, type-checking commands, and build commands in README.md.
+- Document that the backend test command manages its own temporary Firestore Emulator and can run alongside the development emulator.
 - Configure Firestore Emulator import/export so local data can survive normal shutdown and restart.
-- Provide an optional, repeatable seed command with fictional patients covering all four statuses and including `createdAt` timestamps. Do not overwrite existing patient data unexpectedly.
+- Provide an optional, repeatable seed command with fictional patients covering all four statuses and including `createdAt` timestamps. Use the fixed `seed-` IDs to create missing seed records and leave existing documents untouched.
 - Include an `.env.example` if environment variables are needed, without real credentials.
 - Explain key technical decisions, assumptions, trade-offs, and known limitations concisely in README.md, including the summary-only list, fresh detail requests, newest-first ordering, local state updates after confirmed saves (and their lack of cross-client synchronization), and the difficulty of distinguishing identical names without opening details.
 - State that the MVP is not production-ready and must not be used with real patient information.
@@ -263,6 +287,7 @@ Run relevant tests, type checks, and builds before considering the MVP complete.
 Do not implement the following unless explicitly requested:
 
 - Patient deletion (both hard deletion and soft deletion).
+- Patient duplicate detection across separate creation operations.
 - Authentication, authorization, or multiple user roles.
 - Provider accounts or multi-tenant data isolation.
 - Search, filtering, user-controlled sorting, or server-side pagination. Fixed newest-first ordering and client-side pagination are required as part of FR-02.
