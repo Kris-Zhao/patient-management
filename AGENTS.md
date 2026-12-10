@@ -279,3 +279,17 @@ Complete the three core functional requirements before considering any scope cha
 
 - Communicate with the user in Simplified Chinese. Accept mixed Chinese and English input and retain English technical terminology where appropriate.
 - Write all project documentation in English, including glossaries, specifications, ADRs, tickets, and README files. Write code comments and commit messages in English.
+
+## Agent skills
+
+### Issue tracker
+
+Read `docs/agents/issue-tracker.md` when creating, finding, or updating local Markdown issues under `.scratch/`.
+
+### Triage labels
+
+Read `docs/agents/triage-labels.md` when assigning or interpreting the default triage labels.
+
+### Domain docs
+
+Read `docs/agents/domain.md` when exploring domain terminology or architectural decisions in this single-context repository.
