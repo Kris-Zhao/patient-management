@@ -1,15 +1,45 @@
 # Patient Management
 
-A take-home MVP for creating, viewing, and editing fictional patient records. The application is not production-ready. Use fictional patient information only.
+This take-home MVP currently supports creating and viewing fictional patient records. It is not production-ready. Use fictional patient information only.
 
-See [AGENTS.md](AGENTS.md) for the MVP specification and the [REST API contract](AGENTS.md#5-rest-api).
+## Local setup
 
-## Known Limitations
+Use Node.js 22.12+ on the Node.js 22 LTS line or Node.js 24 LTS. The bundled Firebase CLI requires JDK 21 or newer.
 
-Request idempotency prevents a retry of one Create Patient operation from creating another record. Closing the dialog or reloading the page clears the retry data, so submitting again starts a new operation. Separate operations can create records for the same patient.
+Install the locked dependencies from the repository root.
 
-If two tabs edit the same patient, the last successful save determines all editable fields. A form opened before an earlier save can overwrite those changes, even when the two tabs edited different fields.
+```sh
+npm ci
+```
 
-## Future Improvements
+Start each process in a separate terminal from the repository root.
 
-- Patient duplicate detection. Explore how to flag potential matches across separate creation operations for a care provider to review.
+| Command | Local address |
+| --- | --- |
+| `npm run dev:emulator` | Firestore Emulator at `127.0.0.1:8080` |
+| `npm run dev:backend` | Express API at `http://127.0.0.1:3000/api/patients` |
+| `npm run dev:frontend` | Vue app at `http://127.0.0.1:5173` |
+
+Open the Vue app and choose **Add Patient**. Enter fictional information, save, then reload the page and choose **View** on that row.
+
+Vite proxies `/api` requests to Express. The backend scripts load the loopback emulator address and demo project ID from [backend/.env.development](backend/.env.development). No Firebase account or credentials are required. Records survive browser reloads while the development emulator is running. The development emulator starts empty on restart.
+
+## Verification
+
+| Command | Purpose |
+| --- | --- |
+| `npm run test:frontend` | Vitest component tests with Vue Test Utils and real PrimeVue components |
+| `npm run test:backend` | Vitest and Supertest integration tests with Firestore |
+| `npm test` | Run both suites |
+| `npm run typecheck` | Check TypeScript in both workspaces |
+| `npm run build` | Build the Vue app and compile the Express backend |
+
+The backend test command starts an empty emulator for `demo-patient-management-test` on port 8180 and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator.
+
+## How records are displayed
+
+The list API returns a summary with an ID, full name, and status for each record. Firestore orders records by creation time, newest first. A confirmed create adds its returned record to the local list immediately. Reload the page to see changes made in another browser tab.
+
+Each **View** action fetches the full record by ID. If patients share a name, open their details to distinguish them by fields such as date of birth and address. Date of birth stays a calendar string in the UI, API, and database.
+
+See [AGENTS.md](AGENTS.md) for the full MVP specification and [the creation ID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the choice of document ID.

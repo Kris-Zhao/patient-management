@@ -1,0 +1,26 @@
+{
+  "name": "patient-management",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev:frontend": "npm run dev --workspace frontend",
+    "dev:backend": "npm run dev --workspace backend",
+    "dev:emulator": "firebase emulators:start --only firestore --project demo-patient-management",
+    "test:frontend": "npm test --workspace frontend",
+    "test:backend": "npm test --workspace backend",
+    "test": "npm run test:frontend && npm run test:backend",
+    "typecheck": "npm run typecheck --workspaces",
+    "build": "npm run build --workspaces"
+  },
+  "devDependencies": {
+    "firebase-tools": "15.39.0",
+    "typescript": "~5.9.3"
+  },
+  "type": "module"
+}

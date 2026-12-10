@@ -1,0 +1,140 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #172330;
+  background: #f4f7fa;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+}
+
+.app-header {
+  border-bottom: 1px solid #e1e7ee;
+  background: white;
+}
+
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  max-width: 66rem;
+  margin: auto;
+  padding: 1.1rem 1.5rem;
+  font-weight: 650;
+}
+
+.app-brand .pi {
+  color: #047857;
+}
+
+.patient-page {
+  max-width: 66rem;
+  margin: 3rem auto;
+  padding: 0 1.5rem;
+}
+
+.page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.9rem, 5vw, 2.5rem);
+  letter-spacing: -0.04em;
+}
+
+.patient-table {
+  overflow: hidden;
+  border: 1px solid #e1e7ee;
+  border-radius: 0.8rem;
+}
+
+.patient-table .p-datatable-table {
+  table-layout: fixed;
+}
+
+.patient-table td {
+  overflow-wrap: anywhere;
+}
+
+.patient-dialog {
+  width: min(34rem, calc(100vw - 2rem));
+}
+
+.patient-form fieldset,
+.patient-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.patient-form fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.patient-form > .p-message {
+  margin-bottom: 1rem;
+}
+
+.form-field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.form-field label,
+.patient-details dt {
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.form-field label span {
+  color: #566575;
+  font-weight: normal;
+}
+
+.form-field-wide {
+  grid-column: 1 / -1;
+}
+
+.patient-details {
+  margin: 0;
+}
+
+.patient-details dd {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+@media (max-width: 34rem) {
+  .patient-page {
+    margin-top: 2rem;
+    padding-inline: 0.75rem;
+  }
+
+  .patient-form fieldset {
+    grid-template-columns: 1fr;
+  }
+
+  .patient-table th,
+  .patient-table td {
+    padding-inline: 0.5rem;
+  }
+}

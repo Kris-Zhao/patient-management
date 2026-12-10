@@ -1,0 +1,47 @@
+import express, { type ErrorRequestHandler } from 'express';
+import { readPatientFields } from './patientInput.js';
+import { createPatient, getPatient, listPatients } from './patientRepository.js';
+
+export const app = express();
+app.use(express.json());
+
+app.get('/api/patients', async (_request, response) => {
+  response.json(await listPatients());
+});
+
+app.post('/api/patients', async (request, response) => {
+  const id = request.get('Idempotency-Key');
+  if (!id || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)) {
+    response.status(400).json({ message: 'Idempotency-Key must contain a UUID.' });
+    return;
+  }
+
+  const fields = readPatientFields(request.body);
+  if (!fields) {
+    response.status(400).json({ message: 'Enter valid patient information in all required fields.' });
+    return;
+  }
+
+  response.status(201).json(await createPatient(id, fields));
+});
+
+app.get('/api/patients/:id', async (request, response) => {
+  const { id } = request.params;
+  const patient = id.includes('/') ? null : await getPatient(id);
+  if (!patient) {
+    response.status(404).json({ message: 'Patient not found.' });
+    return;
+  }
+
+  response.json(patient);
+});
+
+const handleError: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
+  if (error instanceof SyntaxError || error instanceof URIError) {
+    response.status(400).json({ message: 'The request is malformed.' });
+    return;
+  }
+
+  response.status(500).json({ message: 'The patient request could not be completed.' });
+};
+app.use(handleError);
