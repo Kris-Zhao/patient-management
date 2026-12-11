@@ -6,8 +6,10 @@ import InputText from 'primevue/inputtext';
 import Message from 'primevue/message';
 import Select from 'primevue/select';
 import Textarea from 'primevue/textarea';
+import { formatCalendarDate } from '../../../shared/dateOfBirth';
 import { patientStatuses, type Patient, type PatientFields } from '../../../shared/patient';
-import { createPatient } from '../patientApi';
+import { validatePatientFields, type PatientFieldErrors } from '../../../shared/patientValidation';
+import { createPatient, PatientApiError } from '../patientApi';
 
 const visible = defineModel<boolean>('visible', { required: true });
 const emit = defineEmits<{
@@ -23,30 +25,53 @@ function emptyFields(): FormFields {
 const fields = reactive(emptyFields());
 const saving = ref(false);
 const error = ref('');
+const fieldErrors = ref<PatientFieldErrors>({});
+const maxDateOfBirth = ref('');
 
-watch(visible, (open) => {
-  if (open) {
-    Object.assign(fields, emptyFields());
-    error.value = '';
+watch(visible, (open, _previous, onCleanup) => {
+  if (!open) return;
+
+  Object.assign(fields, emptyFields());
+  error.value = '';
+  fieldErrors.value = {};
+
+  let midnightTimer: number;
+  function updateMaxDateOfBirth() {
+    const now = new Date();
+    maxDateOfBirth.value = formatCalendarDate(now);
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    midnightTimer = window.setTimeout(updateMaxDateOfBirth, midnight.getTime() - now.getTime());
   }
-});
+  updateMaxDateOfBirth();
+  onCleanup(() => window.clearTimeout(midnightTimer));
+}, { immediate: true });
+
+function close() {
+  if (!saving.value) visible.value = false;
+}
 
 async function save() {
   if (saving.value) return;
 
-  const { status } = fields;
-  if (!status) {
-    error.value = 'Select a patient status.';
+  error.value = '';
+  fieldErrors.value = {};
+  const result = validatePatientFields(fields);
+  if ('fieldErrors' in result) {
+    fieldErrors.value = result.fieldErrors;
     return;
   }
 
   saving.value = true;
-  error.value = '';
   try {
-    const patient = await createPatient({ ...fields, status }, crypto.randomUUID());
+    const patient = await createPatient(result.fields, crypto.randomUUID());
     emit('created', patient);
   } catch (failure) {
-    error.value = failure instanceof Error ? failure.message : 'Could not save the patient.';
+    if (failure instanceof PatientApiError && failure.status === 400 && failure.fieldErrors) {
+      fieldErrors.value = failure.fieldErrors;
+    } else {
+      error.value = failure instanceof Error ? failure.message : 'Could not save the patient.';
+    }
   } finally {
     saving.value = false;
   }
@@ -55,32 +80,55 @@ async function save() {
 
 <template>
   <Dialog
-    v-model:visible="visible"
+    :visible="visible"
     modal
     header="Add Patient"
     class="patient-dialog"
     :closable="!saving"
     :close-on-escape="!saving"
+    :dismissable-mask="false"
+    @update:visible="close"
   >
-    <form class="patient-form" @submit.prevent="save">
+    <form class="patient-form" novalidate @submit.prevent="save">
       <Message v-if="error" severity="error" :closable="false">{{ error }}</Message>
 
       <fieldset :disabled="saving">
         <div class="form-field">
           <label for="firstName">First name</label>
-          <InputText id="firstName" v-model="fields.firstName" required fluid />
+          <InputText
+            id="firstName" v-model="fields.firstName" required fluid
+            :invalid="!!fieldErrors.firstName"
+            :aria-describedby="fieldErrors.firstName ? 'firstName-error' : undefined"
+          />
+          <small v-if="fieldErrors.firstName" id="firstName-error" class="field-error">{{ fieldErrors.firstName }}</small>
         </div>
         <div class="form-field">
           <label for="middleName">Middle name <span>(optional)</span></label>
-          <InputText id="middleName" v-model="fields.middleName" fluid />
+          <InputText
+            id="middleName" v-model="fields.middleName" fluid
+            :invalid="!!fieldErrors.middleName"
+            :aria-describedby="fieldErrors.middleName ? 'middleName-error' : undefined"
+          />
+          <small v-if="fieldErrors.middleName" id="middleName-error" class="field-error">{{ fieldErrors.middleName }}</small>
         </div>
         <div class="form-field">
           <label for="lastName">Last name</label>
-          <InputText id="lastName" v-model="fields.lastName" required fluid />
+          <InputText
+            id="lastName" v-model="fields.lastName" required fluid
+            :invalid="!!fieldErrors.lastName"
+            :aria-describedby="fieldErrors.lastName ? 'lastName-error' : undefined"
+          />
+          <small v-if="fieldErrors.lastName" id="lastName-error" class="field-error">{{ fieldErrors.lastName }}</small>
         </div>
         <div class="form-field">
           <label for="dateOfBirth">Date of birth</label>
-          <InputText id="dateOfBirth" v-model="fields.dateOfBirth" type="date" required fluid />
+          <InputText
+            id="dateOfBirth" v-model="fields.dateOfBirth" type="date" required fluid
+            :max="maxDateOfBirth"
+            :invalid="!!fieldErrors.dateOfBirth"
+            :aria-describedby="fieldErrors.dateOfBirth ? 'dateOfBirth-error' : undefined"
+          />
+          <small v-if="fieldErrors.dateOfBirth" id="dateOfBirth-error" class="field-error">{{ fieldErrors.dateOfBirth }}</small>
         </div>
         <div class="form-field form-field-wide">
           <label id="status-label" for="status">Status</label>
@@ -92,17 +140,25 @@ async function save() {
             placeholder="Select status"
             append-to="self"
             :disabled="saving"
+            :invalid="!!fieldErrors.status"
+            :pt="{ label: { 'aria-describedby': fieldErrors.status ? 'status-error' : undefined, 'aria-required': true } }"
             fluid
           />
+          <small v-if="fieldErrors.status" id="status-error" class="field-error">{{ fieldErrors.status }}</small>
         </div>
         <div class="form-field form-field-wide">
           <label for="address">Address</label>
-          <Textarea id="address" v-model="fields.address" required rows="3" fluid />
+          <Textarea
+            id="address" v-model="fields.address" required rows="3" fluid
+            :invalid="!!fieldErrors.address"
+            :aria-describedby="fieldErrors.address ? 'address-error' : undefined"
+          />
+          <small v-if="fieldErrors.address" id="address-error" class="field-error">{{ fieldErrors.address }}</small>
         </div>
       </fieldset>
 
       <div class="dialog-actions">
-        <Button type="button" label="Cancel" severity="secondary" outlined :disabled="saving" @click="visible = false" />
+        <Button type="button" label="Cancel" severity="secondary" outlined :disabled="saving" @click="close" />
         <Button type="submit" label="Save" :loading="saving" />
       </div>
     </form>

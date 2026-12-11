@@ -102,6 +102,10 @@ h1 {
   font-weight: normal;
 }
 
+.field-error {
+  color: var(--p-form-field-invalid-color, #b91c1c);
+}
+
 .form-field-wide {
   grid-column: 1 / -1;
 }

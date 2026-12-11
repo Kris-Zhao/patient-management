@@ -16,13 +16,13 @@ app.post('/api/patients', async (request, response) => {
     return;
   }
 
-  const fields = readPatientFields(request.body);
-  if (!fields) {
-    response.status(400).json({ message: 'Enter valid patient information in all required fields.' });
+  const input = readPatientFields(request.body);
+  if ('error' in input) {
+    response.status(400).json(input.error);
     return;
   }
 
-  response.status(201).json(await createPatient(id, fields));
+  response.status(201).json(await createPatient(id, input.fields));
 });
 
 app.get('/api/patients/:id', async (request, response) => {

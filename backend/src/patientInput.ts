@@ -1,30 +1,28 @@
-import { patientStatuses, type PatientFields } from '../../shared/patient.js';
+import type { PatientFields } from '../../shared/patient.js';
+import { validatePatientFields, type PatientFieldErrors } from '../../shared/patientValidation.js';
 
-export function readPatientFields(body: unknown): PatientFields | null {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+const editableFields = {
+  firstName: true,
+  middleName: true,
+  lastName: true,
+  dateOfBirth: true,
+  status: true,
+  address: true,
+} satisfies Record<keyof PatientFields, true>;
 
-  const { firstName, middleName = '', lastName, dateOfBirth, status, address } = body as Record<string, unknown>;
-  const patientStatus = patientStatuses.find((allowedStatus) => allowedStatus === status);
+type PatientInput = { fields: PatientFields } | { error: { message: string; fieldErrors?: PatientFieldErrors } };
 
-  if (
-    typeof firstName !== 'string' ||
-    typeof middleName !== 'string' ||
-    typeof lastName !== 'string' ||
-    typeof dateOfBirth !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) ||
-    !patientStatus ||
-    typeof address !== 'string'
-  ) {
-    return null;
+export function readPatientFields(body: unknown): PatientInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: { message: 'Patient information must be a JSON object.' } };
+  }
+  if (Object.keys(body).some((field) => !Object.hasOwn(editableFields, field))) {
+    return { error: { message: 'Patient information contains an unknown field.' } };
   }
 
-  const fields = {
-    firstName: firstName.trim(),
-    middleName: middleName.trim(),
-    lastName: lastName.trim(),
-    dateOfBirth,
-    status: patientStatus,
-    address: address.trim(),
-  };
-  if (!fields.firstName || !fields.lastName || !fields.address) return null;
-  return fields;
+  const result = validatePatientFields(body);
+  if ('fieldErrors' in result) {
+    return { error: { message: 'Correct the highlighted patient fields.', fieldErrors: result.fieldErrors } };
+  }
+  return result;
 }
