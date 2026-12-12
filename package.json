@@ -11,7 +11,8 @@
   "scripts": {
     "dev:frontend": "npm run dev --workspace frontend",
     "dev:backend": "npm run dev --workspace backend",
-    "dev:emulator": "firebase emulators:start --only firestore --project demo-patient-management",
+    "dev:emulator": "firebase emulators:start --only firestore --project demo-patient-management --import=.firebase-data --export-on-exit=.firebase-data",
+    "seed": "npm run seed --workspace backend",
     "test:frontend": "npm test --workspace frontend",
     "test:backend": "npm test --workspace backend",
     "test": "npm run test:frontend && npm run test:backend",

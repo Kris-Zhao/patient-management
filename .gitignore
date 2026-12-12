@@ -14,5 +14,8 @@ dist/
 # Test coverage
 coverage/
 
+# Development Firestore Emulator data
+/.firebase-data/
+
 # Logs
 *.log

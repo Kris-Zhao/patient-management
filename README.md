@@ -12,7 +12,7 @@ Install the locked dependencies from the repository root.
 npm ci
 ```
 
-Start each process in a separate terminal from the repository root.
+Start each process in a separate terminal from the repository root, starting with the Firestore Emulator.
 
 | Command | Local address |
 | --- | --- |
@@ -22,7 +22,15 @@ Start each process in a separate terminal from the repository root.
 
 Open the Vue app and choose **Add Patient**. Enter fictional information and save. Use **View** to inspect the record or **Edit** to update it.
 
-Vite proxies `/api` requests to Express. The backend scripts load the loopback emulator address and demo project ID from [backend/.env.development](backend/.env.development). No Firebase account or credentials are required. Records survive browser reloads while the development emulator is running. The development emulator starts empty on restart.
+Vite proxies `/api` requests to Express. The backend and seed scripts use the checked-in loopback emulator address and demo project ID from [backend/.env.development](backend/.env.development). Setup requires no environment file edits, Firebase account, or credentials.
+
+### Seed fictional records
+
+With the development emulator running, run `npm run seed` from the repository root and reload the app if it is already open. The command creates one fictional record for each of the four statuses on a fresh emulator. Each example has a fixed `seed-` ID and a creation timestamp assigned by Firestore. Rerunning the command fills in missing examples and preserves existing records, edits, and creation timestamps.
+
+### Keep records between sessions
+
+The first run starts empty. To save records across restarts, press **Ctrl+C** once in the emulator terminal and wait for the export and shutdown to finish. The emulator exports to the repository's gitignored `.firebase-data/` directory. The next `npm run dev:emulator` imports that snapshot, including both records created in the app and seeded records. An abrupt stop can lose changes made since the last successful export.
 
 ## Verification
 
@@ -34,7 +42,7 @@ Vite proxies `/api` requests to Express. The backend scripts load the loopback e
 | `npm run typecheck` | Check TypeScript in both workspaces |
 | `npm run build` | Build the Vue app and compile the Express backend |
 
-The backend test command starts an empty emulator for `demo-patient-management-test` on port 8180 and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator.
+The backend test command starts an empty emulator for `demo-patient-management-test` on port 8180 and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator and skips development imports and exports.
 
 ## How records are displayed
 
@@ -42,6 +50,8 @@ The list API returns a summary with an ID, full name, and status for each record
 
 Each **View** or **Edit** action fetches the full record by ID. If patients share a name, open their details to distinguish them by fields such as date of birth and address. Date of birth stays a calendar string in the UI, API, and database. Records marked **Churned** remain visible and editable.
 
-After a confirmed create, the app prepends the returned summary and opens page one. After a confirmed edit, it replaces the matching summary on the current page. Reload the page to see changes made in another browser tab.
+After a confirmed create, the app prepends the returned summary and opens page one. After a confirmed edit, it replaces the matching summary on the current page. These updates use the save response. Reload the page to see changes made in another browser tab.
+
+The app is intended for a trusted care provider on a local machine and has no authentication. The list loads every summary into the browser, which keeps pagination simple and suits this small local dataset.
 
 See [AGENTS.md](AGENTS.md) for the full MVP specification and [the creation ID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the choice of document ID.
