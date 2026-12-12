@@ -129,6 +129,99 @@ describe('Patient API', () => {
   });
 });
 
+describe('Create Patient Operation', () => {
+  it.each(['sequential', 'concurrent'])('stores one record for %s requests with the same UUID', async (timing) => {
+    const id = randomUUID();
+    const fields = { ...validFields, middleName: '', address: `${timing} Fiction Lane` };
+    const collection = firestore.collection('patients');
+    const document = collection.doc(id);
+    const submit = () => request(app).post('/api/patients').set('Idempotency-Key', id).send(fields);
+
+    const responses = timing === 'sequential'
+      ? [await submit(), await submit(), await submit()]
+      : await Promise.all([submit(), submit(), submit()]);
+
+    const statuses = responses.map((response) => response.status);
+    if (timing === 'concurrent') statuses.sort();
+    expect(statuses).toEqual(timing === 'sequential' ? [201, 200, 200] : [200, 200, 201]);
+    for (const response of responses) {
+      expect(response.body).toEqual({ id, ...fields });
+    }
+    const stored = await document.get();
+    const createdAt = stored.get('createdAt');
+    expect(createdAt).toBeInstanceOf(Timestamp);
+    expect(stored.updateTime).toEqual(stored.createTime);
+    const matchingRecords = await collection.where('address', '==', fields.address).get();
+    expect(matchingRecords.docs.map((record) => record.id)).toEqual([id]);
+  });
+
+  it('returns the current record on replay and still validates the supplied body', async () => {
+    const id = randomUUID();
+    await request(app).post('/api/patients').set('Idempotency-Key', id).send(validFields).expect(201);
+    const document = firestore.collection('patients').doc(id);
+    const createdAt = (await document.get()).get('createdAt');
+
+    const updatedFields = { ...validFields, middleName: '', address: '21 Fiction Lane' };
+    await request(app).put(`/api/patients/${id}`).send(updatedFields).expect(200);
+    const updated = await document.get();
+
+    const replay = await request(app).post('/api/patients').set('Idempotency-Key', id).send(validFields);
+    expect(replay.status).toBe(200);
+    expect(replay.body).toEqual({ id, ...updatedFields });
+    const afterReplay = await document.get();
+    expect(afterReplay.data()).toEqual({ ...updatedFields, createdAt });
+    expect(afterReplay.updateTime).toEqual(updated.updateTime);
+
+    const invalidReplay = await request(app).post('/api/patients').set('Idempotency-Key', id)
+      .send({ ...validFields, status: 'Pending' });
+    expect(invalidReplay.status).toBe(400);
+    expect(invalidReplay.body.fieldErrors).toEqual({ status: expect.any(String) });
+  });
+
+  it('treats uppercase and lowercase spellings as the same UUID for a new operation', async () => {
+    const id = 'd804ddd2-9595-459f-b51a-c17dbc824ab4';
+    const created = await request(app).post('/api/patients').set('Idempotency-Key', id.toUpperCase())
+      .send(validFields).expect(201);
+    expect(created.body.id).toBe(id);
+    await request(app).post('/api/patients').set('Idempotency-Key', id)
+      .send(validFields).expect(200, created.body);
+    expect((await firestore.collection('patients').doc(id.toUpperCase()).get()).exists).toBe(false);
+  });
+
+  it('replays an existing case-sensitive document ID without moving the record', async () => {
+    const id = 'ECBF0EAB-EEA3-439E-9913-12C659A10CDA';
+    const collection = firestore.collection('patients');
+    const createdAt = Timestamp.fromMillis(1000);
+    const storedFields = { ...validFields, middleName: 'June' };
+    await collection.doc(id).create({ ...storedFields, createdAt });
+
+    await request(app).post('/api/patients').set('Idempotency-Key', id)
+      .send(validFields).expect(200, { id, ...storedFields });
+    expect((await collection.doc(id).get()).data()).toEqual({ ...storedFields, createdAt });
+    expect((await collection.doc(id.toLowerCase()).get()).exists).toBe(false);
+  });
+
+  it.each([undefined, 'not-a-uuid'])('rejects a missing or invalid Idempotency-Key (%s)', async (key) => {
+    const submission = request(app).post('/api/patients');
+    if (key !== undefined) submission.set('Idempotency-Key', key);
+
+    const response = await submission.send(validFields);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ message: expect.any(String) });
+  });
+
+  it('creates two records when identical fields are submitted with different UUIDs', async () => {
+    const firstId = randomUUID();
+    const secondId = randomUUID();
+    for (const id of [firstId, secondId]) {
+      const response = await request(app).post('/api/patients').set('Idempotency-Key', id).send(validFields);
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({ id, ...validFields, middleName: '' });
+      await request(app).get(`/api/patients/${id}`).expect(200, response.body);
+    }
+  });
+});
+
 describe.each(['POST', 'PUT'] as const)('%s patient validation', (method) => {
   const existingId = 'seed-put-validation';
   const existingFields = { ...validFields, middleName: 'June' };

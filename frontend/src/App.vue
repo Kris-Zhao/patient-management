@@ -12,7 +12,7 @@ import { listPatients } from './patientApi';
 
 const patients = ref<PatientSummary[]>([]);
 const loading = ref(true);
-const listError = ref(false);
+const listError = ref<'initial' | 'refresh' | null>(null);
 const firstRow = ref(0);
 const dialog = ref<{ mode: 'create' } | { mode: 'view' | 'edit'; id: string } | null>(null);
 
@@ -23,15 +23,27 @@ const statusSeverity: Record<PatientStatus, string> = {
   Churned: 'secondary',
 };
 
-onMounted(async () => {
+async function loadPatients(reason: 'initial' | 'refresh') {
+  if (reason === 'refresh' && loading.value) return;
+
+  loading.value = true;
   try {
     patients.value = await listPatients();
+    if (patients.value.length === 0) firstRow.value = 0;
+    listError.value = null;
   } catch {
-    listError.value = true;
+    listError.value = reason;
   } finally {
     loading.value = false;
   }
-});
+}
+
+onMounted(() => loadPatients('initial'));
+
+function closeForm(unconfirmedCreate: boolean) {
+  dialog.value = null;
+  if (unconfirmedCreate) void loadPatients('refresh');
+}
 
 function addCreatedPatient(patient: Patient) {
   patients.value = [summarizePatient(patient), ...patients.value.filter((entry) => entry.id !== patient.id)];
@@ -60,8 +72,12 @@ function replaceEditedPatient(patient: Patient) {
       <Button label="Add Patient" icon="pi pi-plus" :disabled="loading" @click="dialog = { mode: 'create' }" />
     </div>
 
-    <Message v-if="listError" severity="error" :closable="false">
+    <Message v-if="listError === 'initial'" severity="error" :closable="false">
       Could not load patients. Reload the page to try again.
+    </Message>
+    <Message v-else-if="listError === 'refresh'" severity="warn" :closable="false">
+      <span>Could not refresh patients. The list may be out of date.</span>
+      <Button label="Retry Refresh" severity="warn" size="small" text :disabled="loading" @click="loadPatients('refresh')" />
     </Message>
 
     <DataTable
@@ -99,7 +115,7 @@ function replaceEditedPatient(patient: Patient) {
   <PatientFormDialog
     :visible="dialog?.mode === 'create' || dialog?.mode === 'edit'"
     :patient-id="dialog?.mode === 'edit' ? dialog.id : null"
-    @close="dialog = null"
+    @close="closeForm"
     @created="addCreatedPatient"
     @updated="replaceEditedPatient"
   />

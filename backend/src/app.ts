@@ -22,7 +22,8 @@ app.post('/api/patients', async (request, response) => {
     return;
   }
 
-  response.status(201).json(await createPatient(id, input.fields));
+  const { patient, created } = await createPatient(id, input.fields);
+  response.status(created ? 201 : 200).json(patient);
 });
 
 app.get('/api/patients/:id', async (request, response) => {

@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Patient } from '../../shared/patient';
+import type { Patient, PatientSummary } from '../../shared/patient';
 import App from './App.vue';
 import { createPatient, getPatient, listPatients, PatientApiError, updatePatient } from './patientApi';
 
@@ -93,10 +93,10 @@ function patientSummaries(count: number) {
   }));
 }
 
-function pendingPatient() {
-  let resolve!: (patient: Patient) => void;
+function pendingResponse<T>() {
+  let resolve!: (response: T) => void;
   let reject!: (error: Error) => void;
-  const promise = new Promise<Patient>((resolvePromise, rejectPromise) => {
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
@@ -277,6 +277,213 @@ it('locks editing and dismissal while saving and restores them after a message-o
   }
 });
 
+it.each([
+  { outcome: 'a network failure', failure: new TypeError('Failed to fetch'), alreadyListed: false },
+  { outcome: 'a 500 response', failure: new PatientApiError('Could not save patient.', 500), alreadyListed: true },
+])('retries the same Create Patient Operation after $outcome', async ({ failure, alreadyListed }) => {
+  const operationId = '5a1928c2-7553-4b4c-b1e9-561a73b5c886';
+  const uuid = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(operationId);
+  const summaries = patientSummaries(11);
+  if (alreadyListed) summaries[10].id = operationId;
+  vi.mocked(listPatients).mockResolvedValue(summaries);
+  const retry = pendingResponse<Patient>();
+  vi.mocked(createPatient).mockRejectedValueOnce(failure).mockReturnValueOnce(retry.promise);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    paginatorButton('Next Page').click();
+    const dialog = await openAddPatient();
+    await fillPatientForm(dialog);
+    fillInput('firstName', ' Mira ');
+    button('Save', dialog).click();
+    await flushPromises();
+
+    expect(dialog.textContent).toContain('may already have been saved');
+    const inputs = [...dialog.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')];
+    expect(inputs.map((input) => input.value)).toEqual([' Mira ', '', 'Vale', '1993-04-17', '10 Fiction Lane']);
+    expect(inputs.every((input) => input.matches(':disabled'))).toBe(true);
+    const status = dialog.querySelector('[role="combobox"]');
+    expect(status?.textContent).toContain('Inquiry');
+    expect(status?.getAttribute('aria-disabled')).toBe('true');
+    expect(dialog.querySelector('button[type="submit"]')?.textContent).toBe('Retry');
+    expect(button('Cancel', dialog).disabled).toBe(false);
+    expect(wrapper.get('tbody td').text()).toBe('Patient 11');
+    expect(paginatorButton('Next Page').disabled).toBe(true);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+
+    button('Retry', dialog).click();
+    await flushPromises();
+    expect(button('Retry', dialog).disabled).toBe(true);
+    expect(button('Cancel', dialog).disabled).toBe(true);
+    const [original, repeated] = vi.mocked(createPatient).mock.calls;
+    expect(original).toEqual([fields, operationId]);
+    expect(repeated).toEqual(original);
+
+    retry.resolve({ id: operationId, ...fields, firstName: 'Lina' });
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(wrapper.get('tbody td').text()).toBe('Lina Vale');
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(wrapper.findAll('tbody tr').map((row) => row.get('td').text()))
+      .toEqual(alreadyListed ? ['Patient 10'] : ['Patient 10', 'Patient 11']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+
+    const nextDialog = await openAddPatient();
+    expect(inputField('firstName').value).toBe('');
+    await fillPatientForm(nextDialog);
+    vi.mocked(createPatient).mockResolvedValueOnce({ id: 'new-patient', ...fields });
+    button('Save', nextDialog).click();
+    await flushPromises();
+    expect(vi.mocked(createPatient).mock.calls[2][1]).not.toBe(original[1]);
+  } finally {
+    uuid.mockRestore();
+    wrapper.unmount();
+  }
+});
+
+it('refreshes once on Cancel and allows a manual retry when the patient list may be out of date', async () => {
+  const summaries = patientSummaries(12);
+  const refresh = pendingResponse<PatientSummary[]>();
+  const retryRefresh = pendingResponse<PatientSummary[]>();
+  vi.mocked(listPatients).mockResolvedValueOnce(summaries)
+    .mockReturnValueOnce(refresh.promise)
+    .mockReturnValueOnce(retryRefresh.promise);
+  vi.mocked(getPatient).mockResolvedValue({ id: 'patient-11', ...fields });
+  vi.mocked(createPatient).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    paginatorButton('Next Page').click();
+    const dialog = await openAddPatient();
+    await fillPatientForm(dialog);
+    button('Save', dialog).click();
+    await flushPromises();
+    expect(dialog.textContent).toContain('may already have been saved');
+
+    button('Cancel', dialog).click();
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(createPatient).toHaveBeenCalledTimes(1);
+    expect(updatePatient).not.toHaveBeenCalled();
+    expect(listPatients).toHaveBeenCalledTimes(2);
+    expect(button('Add Patient').disabled).toBe(true);
+    expect(button('Edit').disabled).toBe(true);
+    expect(wrapper.get('tbody td').text()).toBe('Patient 11');
+
+    button('View').click();
+    await flushPromises();
+    const details = patientDialog();
+    expect(getPatient).toHaveBeenCalledWith('patient-11', expect.any(AbortSignal));
+    expect(details.textContent).toContain(fields.address);
+    button('Close', details).click();
+    await flushPromises();
+    paginatorButton('Previous Page').click();
+    await flushPromises();
+    expect(wrapper.get('tbody td').text()).toBe('Patient 1');
+    paginatorButton('Next Page').click();
+    await flushPromises();
+
+    refresh.reject(new Error('List unavailable'));
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain('may be out of date');
+    expect(wrapper.get('tbody td').text()).toBe('Patient 11');
+    expect(paginatorButton('Next Page').disabled).toBe(true);
+    expect(button('Add Patient').disabled).toBe(false);
+    expect(button('Edit').disabled).toBe(false);
+    expect(listPatients).toHaveBeenCalledTimes(2);
+
+    button('Retry Refresh').click();
+    await flushPromises();
+    expect(listPatients).toHaveBeenCalledTimes(3);
+    expect(button('Retry Refresh').disabled).toBe(true);
+    expect(button('Add Patient').disabled).toBe(true);
+    expect(button('Edit').disabled).toBe(true);
+    const savedSummary = { id: 'saved-patient', fullName: 'Mira Vale', status: 'Inquiry' } as const;
+    retryRefresh.resolve([savedSummary, ...summaries]);
+    await flushPromises();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(wrapper.get('tbody td').text()).toBe('Patient 10');
+    expect(button('Add Patient').disabled).toBe(false);
+    expect(button('Edit').disabled).toBe(false);
+    paginatorButton('First Page').click();
+    await flushPromises();
+    expect(wrapper.get('tbody td').text()).toBe('Mira Vale');
+
+    const nextDialog = await openAddPatient();
+    expect(inputField('firstName').value).toBe('');
+    await fillPatientForm(nextDialog);
+    vi.mocked(createPatient).mockResolvedValueOnce({ id: 'another-patient', ...fields });
+    button('Save', nextDialog).click();
+    await flushPromises();
+    const [original, next] = vi.mocked(createPatient).mock.calls;
+    expect(next[1]).not.toBe(original[1]);
+    expect(listPatients).toHaveBeenCalledTimes(3);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('shows an explicit conflict for an unexpected 409 and preserves the entered values', async () => {
+  vi.mocked(listPatients).mockResolvedValue([existingPatient]);
+  vi.mocked(createPatient).mockRejectedValueOnce(new PatientApiError('The request failed.', 409));
+  const wrapper = mountApp();
+
+  try {
+    const dialog = await openAddPatient();
+    await fillPatientForm(dialog);
+    button('Save', dialog).click();
+    await flushPromises();
+
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toMatch(/conflict/i);
+    expect(inputField('firstName').value).toBe(fields.firstName);
+    expect(inputField('address').value).toBe(fields.address);
+    expect(inputField('firstName').matches(':disabled')).toBe(false);
+    expect(button('Save', dialog).disabled).toBe(false);
+    expect(wrapper.get('tbody td').text()).toBe('Eli Vale');
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('discards an unconfirmed Create Patient Operation when the page reloads', async () => {
+  vi.mocked(listPatients).mockResolvedValue([existingPatient]);
+  vi.mocked(createPatient)
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce({ id: 'new-patient', ...fields });
+  const beforeReload = mountApp();
+
+  try {
+    const dialog = await openAddPatient();
+    await fillPatientForm(dialog);
+    button('Save', dialog).click();
+    await flushPromises();
+    expect(button('Retry', dialog).disabled).toBe(false);
+  } finally {
+    beforeReload.unmount();
+  }
+
+  const afterReload = mountApp();
+  try {
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const dialog = await openAddPatient();
+    expect(inputField('firstName').value).toBe('');
+    await fillPatientForm(dialog);
+    button('Save', dialog).click();
+    await flushPromises();
+    const [original, next] = vi.mocked(createPatient).mock.calls;
+    expect(next[1]).not.toBe(original[1]);
+    expect(listPatients).toHaveBeenCalledTimes(2);
+  } finally {
+    afterReload.unmount();
+  }
+});
+
 it('fetches full details by ID each time View is opened for same-name patients', async () => {
   const first = { id: 'first-mira', fullName: 'Mira Vale', status: 'Inquiry' } as const;
   const second = { id: 'second-mira', fullName: 'Mira Vale', status: 'Active' } as const;
@@ -355,7 +562,7 @@ it('prefills the shared form from fresh details and saves a complete edit by ID'
 });
 
 it('keeps the edit form unavailable when the details request fails', async () => {
-  const request = pendingPatient();
+  const request = pendingResponse<Patient>();
   vi.mocked(listPatients).mockResolvedValue([existingPatient]);
   vi.mocked(getPatient).mockReturnValue(request.promise);
   const wrapper = mountApp();
@@ -529,8 +736,8 @@ it.each([
   { action: 'Edit', dismiss: 'Cancel', stale: 'resolves' },
   { action: 'Edit', dismiss: 'Cancel', stale: 'rejects' },
 ])('$action ignores a canceled detail request that $stale late', async ({ action, dismiss, stale }) => {
-  const oldRequest = pendingPatient();
-  const currentRequest = pendingPatient();
+  const oldRequest = pendingResponse<Patient>();
+  const currentRequest = pendingResponse<Patient>();
   vi.mocked(listPatients).mockResolvedValue([
     { id: 'first-mira', fullName: 'Mira Vale', status: 'Inquiry' },
     { id: 'second-mira', fullName: 'Mira Vale', status: 'Active' },

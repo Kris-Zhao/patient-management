@@ -3,16 +3,37 @@ import { summarizePatient, type Patient, type PatientFields } from '../../shared
 import { firestore } from './firestore.js';
 
 const patients = firestore.collection('patients');
-const firestoreNotFound = 5; // gRPC status for a document that update() cannot find.
+// gRPC status codes returned by Firestore.
+const firestoreNotFound = 5;
+const firestoreAlreadyExists = 6;
+
+function hasFirestoreCode(error: unknown, code: number): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
 
 function readPatient(document: DocumentSnapshot): Patient {
   const { firstName, middleName = '', lastName, dateOfBirth, status, address } = document.data() as PatientFields;
   return { id: document.id, firstName, middleName, lastName, dateOfBirth, status, address };
 }
 
-export async function createPatient(id: string, fields: PatientFields): Promise<Patient> {
-  await patients.doc(id).create({ ...fields, createdAt: FieldValue.serverTimestamp() });
-  return { id, ...fields };
+export async function createPatient(operationId: string, fields: PatientFields): Promise<{ patient: Patient; created: boolean }> {
+  const id = operationId.toLowerCase();
+  if (id !== operationId) {
+    // Earlier versions used the header verbatim. Replays with that key keep the original ID.
+    const patient = await getPatient(operationId);
+    if (patient) return { patient, created: false };
+  }
+
+  try {
+    await patients.doc(id).create({ ...fields, createdAt: FieldValue.serverTimestamp() });
+  } catch (error) {
+    if (!hasFirestoreCode(error, firestoreAlreadyExists)) throw error;
+
+    const patient = await getPatient(id);
+    if (!patient) throw error;
+    return { patient, created: false };
+  }
+  return { patient: { id, ...fields }, created: true };
 }
 
 export async function listPatients() {
@@ -29,8 +50,7 @@ export async function updatePatient(id: string, fields: PatientFields): Promise<
   try {
     await patients.doc(id).update({ ...fields });
   } catch (error) {
-    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-    if (code === firestoreNotFound) return null;
+    if (hasFirestoreCode(error, firestoreNotFound)) return null;
     throw error;
   }
   return { id, ...fields };

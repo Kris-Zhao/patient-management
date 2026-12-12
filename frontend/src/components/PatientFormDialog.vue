@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import Button from 'primevue/button';
 import Dialog from 'primevue/dialog';
 import InputText from 'primevue/inputtext';
@@ -13,7 +13,7 @@ import { createPatient, getPatient, PatientApiError, updatePatient } from '../pa
 
 const props = defineProps<{ visible: boolean; patientId: string | null }>();
 const emit = defineEmits<{
-  close: [];
+  close: [unconfirmedCreate: boolean];
   created: [patient: Patient];
   updated: [patient: Patient];
 }>();
@@ -28,11 +28,14 @@ const fields = reactive(emptyFields());
 const loading = ref(false);
 const loadError = ref(false);
 const saving = ref(false);
+const unconfirmedCreate = ref<{ operationId: string; fields: PatientFields } | null>(null);
+const formLocked = computed(() => saving.value || unconfirmedCreate.value !== null);
 const error = ref('');
 const fieldErrors = ref<PatientFieldErrors>({});
 const maxDateOfBirth = ref('');
 
 watch([() => props.visible, () => props.patientId], async ([open, id], _previous, onCleanup) => {
+  unconfirmedCreate.value = null;
   if (!open) return;
 
   Object.assign(fields, emptyFields());
@@ -71,7 +74,10 @@ watch([() => props.visible, () => props.patientId], async ([open, id], _previous
 }, { immediate: true });
 
 function close() {
-  if (!saving.value) emit('close');
+  if (saving.value) return;
+  const wasUnconfirmed = unconfirmedCreate.value !== null;
+  unconfirmedCreate.value = null;
+  emit('close', wasUnconfirmed);
 }
 
 async function save() {
@@ -79,24 +85,39 @@ async function save() {
 
   error.value = '';
   fieldErrors.value = {};
-  const result = validatePatientFields(fields);
+  const retry = unconfirmedCreate.value;
+  const result = retry ? { fields: retry.fields } : validatePatientFields(fields);
   if ('fieldErrors' in result) {
     fieldErrors.value = result.fieldErrors;
     return;
   }
 
+  const patientId = props.patientId;
+  const createOperation = patientId === null
+    ? (retry ?? { operationId: crypto.randomUUID(), fields: result.fields })
+    : null;
   saving.value = true;
   try {
-    if (props.patientId === null) {
-      const patient = await createPatient(result.fields, crypto.randomUUID());
+    if (createOperation) {
+      const { fields, operationId } = createOperation;
+      const patient = await createPatient(fields, operationId);
       emit('created', patient);
-    } else {
-      const patient = await updatePatient(props.patientId, result.fields);
+    } else if (patientId !== null) {
+      const patient = await updatePatient(patientId, result.fields);
       emit('updated', patient);
     }
   } catch (failure) {
-    if (failure instanceof PatientApiError && failure.status === 400 && failure.fieldErrors) {
-      fieldErrors.value = failure.fieldErrors;
+    const apiError = failure instanceof PatientApiError ? failure : null;
+    if (createOperation && (apiError === null || apiError.status === 500)) {
+      unconfirmedCreate.value = createOperation;
+      return;
+    }
+
+    unconfirmedCreate.value = null;
+    if (createOperation && apiError?.status === 409) {
+      error.value = 'Could not save the patient because of a conflict.';
+    } else if (apiError?.status === 400 && apiError.fieldErrors) {
+      fieldErrors.value = apiError.fieldErrors;
     } else {
       error.value = failure instanceof Error ? failure.message : 'Could not save the patient.';
     }
@@ -112,8 +133,8 @@ async function save() {
     modal
     :header="patientId === null ? 'Add Patient' : 'Edit Patient'"
     class="patient-dialog"
-    :closable="!saving"
-    :close-on-escape="!saving"
+    :closable="!formLocked"
+    :close-on-escape="!formLocked"
     :dismissable-mask="false"
     @update:visible="close"
   >
@@ -122,9 +143,13 @@ async function save() {
       <Message v-else-if="loadError" severity="error" :closable="false">
         Could not load the patient details. Close this dialog and try again.
       </Message>
+      <Message v-else-if="unconfirmedCreate" severity="warn" :closable="false">
+        We could not confirm the save. The patient record may already have been saved.
+        Retry the same save or cancel to refresh the patient list.
+      </Message>
       <Message v-else-if="error" severity="error" :closable="false">{{ error }}</Message>
 
-      <fieldset v-if="!loading && !loadError" :disabled="saving">
+      <fieldset v-if="!loading && !loadError" :disabled="formLocked">
         <div class="form-field">
           <label for="firstName">First name</label>
           <InputText
@@ -171,7 +196,7 @@ async function save() {
             :options="[...patientStatuses]"
             placeholder="Select status"
             append-to="self"
-            :disabled="saving"
+            :disabled="formLocked"
             :invalid="!!fieldErrors.status"
             :pt="{ label: { 'aria-describedby': fieldErrors.status ? 'status-error' : undefined, 'aria-required': true } }"
             fluid
@@ -191,7 +216,10 @@ async function save() {
 
       <div class="dialog-actions">
         <Button type="button" label="Cancel" severity="secondary" outlined :disabled="saving" @click="close" />
-        <Button v-if="!loading && !loadError" type="submit" label="Save" :loading="saving" />
+        <Button
+          v-if="!loading && !loadError" type="submit"
+          :label="unconfirmedCreate ? 'Retry' : 'Save'" :loading="saving"
+        />
       </div>
     </form>
   </Dialog>
