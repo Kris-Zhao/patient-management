@@ -44,6 +44,10 @@ The first run starts empty. To save records across restarts, press **Ctrl+C** on
 
 The backend test command starts an empty emulator for `demo-patient-management-test` on port 8180 and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator and skips development imports and exports.
 
+## Public demo
+
+The optional Cloud Run demo serves the Vue build and REST API from the same HTTPS origin. Its dedicated Firestore project holds shared fictional data. Anyone with access to the demo can view and edit these records. Local development and tests continue to use their separate emulators. See the [public demo runbook](docs/public-demo.md) for deployment, budget alerts, and access controls.
+
 ## How records are displayed
 
 The list API returns a summary with an ID, full name, and status for each record. Firestore orders records by creation time, newest first, and breaks ties by descending document ID. PrimeVue displays ten records per page.
@@ -52,6 +56,6 @@ Each **View** or **Edit** action fetches the full record by ID. If patients shar
 
 After a confirmed create, the app prepends the returned summary and opens page one. After a confirmed edit, it replaces the matching summary on the current page. These updates use the save response. Reload the page to see changes made in another browser tab.
 
-The app is intended for a trusted care provider on a local machine and has no authentication. The list loads every summary into the browser, which keeps pagination simple and suits this small local dataset.
+The MVP has no application authentication. The list loads every summary into the browser, which keeps pagination simple for a small dataset.
 
 See [AGENTS.md](AGENTS.md) for the full MVP specification and [the creation ID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the choice of document ID.

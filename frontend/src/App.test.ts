@@ -113,7 +113,23 @@ beforeEach(() => {
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   document.body.replaceChildren();
+});
+
+it.each(['true', 'false'])('shows the shared-data notice only in a public demo build (%s)', async (publicDemo) => {
+  vi.stubEnv('VITE_PUBLIC_DEMO', publicDemo);
+  vi.mocked(listPatients).mockResolvedValue([]);
+  const wrapper = mountApp();
+  await flushPromises();
+
+  const notice = 'Public demo. Anyone can view and edit these shared records. Enter fictional information only.';
+  if (publicDemo === 'true') {
+    expect(wrapper.get('main').text()).toContain(notice);
+  } else {
+    expect(wrapper.get('main').text()).not.toContain(notice);
+  }
+  wrapper.unmount();
 });
 
 it('opens an empty form and prepends a confirmed create without refetching the list', async () => {

@@ -10,6 +10,7 @@ import PatientDetailsDialog from './components/PatientDetailsDialog.vue';
 import PatientFormDialog from './components/PatientFormDialog.vue';
 import { listPatients } from './patientApi';
 
+const isPublicDemo = import.meta.env.VITE_PUBLIC_DEMO === 'true';
 const patients = ref<PatientSummary[]>([]);
 const loading = ref(true);
 const listError = ref<'initial' | 'refresh' | null>(null);
@@ -71,6 +72,10 @@ function replaceEditedPatient(patient: Patient) {
       <h1>Patients</h1>
       <Button label="Add Patient" icon="pi pi-plus" :disabled="loading" @click="dialog = { mode: 'create' }" />
     </div>
+
+    <Message v-if="isPublicDemo" severity="warn" :closable="false">
+      Public demo. Anyone can view and edit these shared records. Enter fictional information only.
+    </Message>
 
     <Message v-if="listError === 'initial'" severity="error" :closable="false">
       Could not load patients. Reload the page to try again.

@@ -1,4 +1,6 @@
+import { fileURLToPath } from 'node:url';
 import express, { type ErrorRequestHandler } from 'express';
+import { isCloudDemo } from './firestore.js';
 import { readPatientFields } from './patientInput.js';
 import { createPatient, getPatient, listPatients, updatePatient } from './patientRepository.js';
 
@@ -53,6 +55,14 @@ app.put('/api/patients/:id', async (request, response) => {
 
   response.json(patient);
 });
+
+if (isCloudDemo) {
+  const frontendBuild = fileURLToPath(new URL('../../../../frontend/dist/', import.meta.url));
+  app.use('/api', (_request, response) => {
+    response.status(404).json({ message: 'API endpoint not found.' });
+  });
+  app.use(express.static(frontendBuild));
+}
 
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
   if (error instanceof SyntaxError || error instanceof URIError) {
