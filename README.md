@@ -1,61 +1,75 @@
 # Patient Management
 
-This take-home MVP supports creating, browsing, viewing, and editing fictional patient records. It is not production-ready. Use fictional patient information only.
+Patient Management is a lightweight web app built for the Finni Health take-home assignment. It lets a care provider create patient records, browse a paginated list, and view or edit individual records.
 
-## Local setup
+**Use fictional patient information only. This MVP is not production-ready.**
 
-Use Node.js 22.12+ on the Node.js 22 LTS line or Node.js 24 LTS. The bundled Firebase CLI requires JDK 21 or newer.
+## Live Demo
 
-Install the locked dependencies from the repository root.
+Use **Add Patient** to create a fictional record, then use **View** to inspect it or **Edit** to change its information or status. Reload the page to see the saved record. [Open the live demo](https://patient-management-demo-xrumlxqxza-nn.a.run.app/)
+
+The demo is publicly accessible without signing in. Visitors share the same records and can view and edit one another’s entries. Cloud Run serves the Vue app and REST API from the same HTTPS origin. The demo uses a dedicated Cloud Firestore project. [Cloud Run deployment runbook](docs/public-demo.md)
+
+## Local Setup
+
+Install Node.js 22 LTS (22.12 or newer) or Node.js 24 LTS, and JDK 21 or newer for the Firestore Emulator. From the repository root, install the locked dependencies.
 
 ```sh
 npm ci
 ```
 
-Start each process in a separate terminal from the repository root, starting with the Firestore Emulator.
+Run the commands below in separate terminals from the repository root, in the order listed. Wait for the Firestore Emulator to start before launching the backend.
 
 | Command | Local address |
 | --- | --- |
 | `npm run dev:emulator` | Firestore Emulator at `127.0.0.1:8080` |
 | `npm run dev:backend` | Express API at `http://127.0.0.1:3000/api/patients` |
-| `npm run dev:frontend` | Vue app at `http://127.0.0.1:5173` |
+| `npm run dev:frontend` | [Vue app](http://127.0.0.1:5173) |
 
-Open the Vue app and choose **Add Patient**. Enter fictional information and save. Use **View** to inspect the record or **Edit** to update it.
+Vite proxies `/api` requests to Express. The backend and seed command use the checked-in loopback emulator address and demo project ID. Local setup requires no environment edits, cloud account, or credentials. [Local environment configuration](backend/.env.development)
 
-Vite proxies `/api` requests to Express. The backend and seed scripts use the checked-in loopback emulator address and demo project ID from [backend/.env.development](backend/.env.development). Setup requires no environment file edits, Firebase account, or credentials.
+### Seed Fictional Records
 
-### Seed fictional records
+With the development emulator running, run `npm run seed` from the repository root. Reload the app if it is already open. On a fresh emulator, the command creates one fictional patient for each status. Rerunning it fills in missing seed records and preserves existing edits and creation timestamps.
 
-With the development emulator running, run `npm run seed` from the repository root and reload the app if it is already open. The command creates one fictional record for each of the four statuses on a fresh emulator. Each example has a fixed `seed-` ID and a creation timestamp assigned by Firestore. Rerunning the command fills in missing examples and preserves existing records, edits, and creation timestamps.
+### Keep Records Between Sessions
 
-### Keep records between sessions
+The first run starts empty. To keep local records, press **Ctrl+C** once in the emulator terminal and wait for export and shutdown to finish. The next run imports the snapshot from the gitignored `.firebase-data/` directory. An abrupt stop can lose changes made since the last successful export.
 
-The first run starts empty. To save records across restarts, press **Ctrl+C** once in the emulator terminal and wait for the export and shutdown to finish. The emulator exports to the repository's gitignored `.firebase-data/` directory. The next `npm run dev:emulator` imports that snapshot, including both records created in the app and seeded records. An abrupt stop can lose changes made since the last successful export.
+## Tests and Build
 
-## Verification
+Run these commands from the repository root.
 
 | Command | Purpose |
 | --- | --- |
-| `npm run test:frontend` | Vitest component tests with Vue Test Utils and real PrimeVue components |
-| `npm run test:backend` | Vitest and Supertest integration tests with Firestore |
+| `npm run test:frontend` | Run Vitest tests, including Vue Test Utils component tests with real PrimeVue components and a mocked patient API |
+| `npm run test:backend` | Run Vitest and Supertest integration tests against the Firestore Emulator |
 | `npm test` | Run both suites |
 | `npm run typecheck` | Check TypeScript in both workspaces |
 | `npm run build` | Build the Vue app and compile the Express backend |
 
-The backend test command starts an empty emulator for `demo-patient-management-test` on port 8180 and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator and skips development imports and exports.
+The backend test command starts an empty emulator on port 8180 with project ID `demo-patient-management-test` and shuts it down when the suite finishes, including on failure. It can run alongside the development emulator and uses its own temporary data.
 
-## Public demo
+## Architecture
 
-The optional Cloud Run demo serves the Vue build and REST API from the same HTTPS origin. Its dedicated Firestore project holds shared fictional data. Anyone with access to the demo can view and edit these records. Local development and tests continue to use their separate emulators. See the [public demo runbook](docs/public-demo.md) for deployment, budget alerts, and access controls.
+- `frontend/` uses Vue 3, Vite, and PrimeVue with the Aura theme. It calls the REST API through a dedicated module built on the Fetch API.
+- `backend/` uses Express and the Firebase Admin SDK. The backend handles validation and is the only layer that accesses Firestore.
+- `shared/` contains TypeScript patient types, validation, and calendar-date logic used by both workspaces.
 
-## How records are displayed
+## Design Decisions
 
-The list API returns a summary with an ID, full name, and status for each record. Firestore orders records by creation time, newest first, and breaks ties by descending document ID. PrimeVue displays ten records per page.
+- **Summary list and fresh details.** The list API returns only ID, full name, and status. Each **View** or **Edit** action fetches the complete record by ID. To distinguish patients with identical names, open their details and compare fields such as date of birth or address.
+- **Stable ordering and simple pagination.** Firestore orders records by creation time, newest first, with descending document ID as the tie-breaker. PrimeVue paginates the summaries in the browser at 10 records per page. Loading all summaries in one request keeps pagination simple for the expected small dataset.
+- **Local updates after confirmed saves.** A confirmed create prepends the summary and opens page one. A confirmed edit replaces the matching summary in place and preserves the current page. Both use the save response. Refresh the page to see changes made in another tab or browser.
+- **Safe retries for unconfirmed creates.** A create uses a UUID as its idempotency key and Firestore document ID. If the save cannot be confirmed, **Retry** sends the original payload with the same UUID, so a replay returns the existing record if the first write succeeded. **Cancel** closes the form and refreshes the list once, since the record may already have been saved. [Creation UUID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md)
+- **Calendar dates.** The API and Firestore store date of birth as a `YYYY-MM-DD` string, which preserves the same birthday across time zones. [Date of birth ADR](docs/adr/0002-store-date-of-birth-as-a-calendar-date.md)
 
-Each **View** or **Edit** action fetches the full record by ID. If patients share a name, open their details to distinguish them by fields such as date of birth and address. Date of birth stays a calendar string in the UI, API, and database. Records marked **Churned** remain visible and editable.
+## Assumptions and Limitations
 
-After a confirmed create, the app prepends the returned summary and opens page one. After a confirmed edit, it replaces the matching summary on the current page. These updates use the save response. Reload the page to see changes made in another browser tab.
+- The intended local user is a trusted care provider. The app has no authentication or authorization.
+- Middle name is optional and is saved as an empty string when omitted or blank. First name, last name, date of birth, status, and address are required. Address is a single free-text field.
+- Dates of birth must be valid calendar dates and cannot be in the future. The browser and server each use their local calendar to determine today. Server validation is authoritative.
+- Status can be set to **Inquiry**, **Onboarding**, **Active**, or **Churned**. Churned records remain visible and editable. Patient deletion is outside the MVP scope.
+- If edits overlap, the last successful write determines all editable fields. The MVP does not synchronize open tabs or detect concurrent edits.
 
-The MVP has no application authentication. The list loads every summary into the browser, which keeps pagination simple for a small dataset.
-
-See [AGENTS.md](AGENTS.md) for the full MVP specification and [the creation ID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the choice of document ID.
+See the [full MVP specification](AGENTS.md) for the REST API contract and acceptance criteria.

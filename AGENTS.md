@@ -2,7 +2,7 @@
 
 ## 1. Project Overview
 
-Build a lightweight Patient Management web application for care providers as a take-home interview assignment.
+Patient Management is a lightweight web application for care providers built for the Finni Health take-home assignment.
 
 The application is an MVP. Its sole purpose is to allow care providers to create, view, and edit patient information. Prioritize UI/UX, readable code, correctness, and ease of local setup over additional features or architectural complexity.
 
@@ -29,14 +29,14 @@ The care provider is the only user role.
 
 Allowed statuses: `Inquiry`, `Onboarding`, `Active`, `Churned`.
 
-Each patient has a unique, immutable Firestore document ID, exposed as `id` in API responses. API-created patients use the creation operation's UUID as the document ID, and seeded patients use fixed `seed-` IDs. Every record, including seed records, has an immutable, server-generated `createdAt` Firestore timestamp. Only the backend uses this timestamp.
+Each patient has a unique, immutable Firestore document ID, exposed as `id` in API responses. New API-created patients use the creation operation's lowercase UUID as the document ID, and seeded patients use fixed `seed-` IDs. Every record, including seed records, has an immutable, server-generated `createdAt` Firestore timestamp. Only the backend uses this timestamp.
 
 ### Assumptions
 
 - Middle name is optional; other patient fields are required. Normalize missing or blank middle names to an empty string when saving.
 - Address is a single free-text field for the MVP.
 - Date of birth is a calendar date and cannot be in the future. The date picker and client-side validation use the browser's local date as today. Server-side validation uses the Node.js process's local date as today and is authoritative. Use native JavaScript `Date` and simple TypeScript functions for date handling. See [ADR 0002](docs/adr/0002-store-date-of-birth-as-a-calendar-date.md) for the date representation rationale.
-- The application is used locally by a trusted care provider. Authentication and authorization are outside the MVP scope.
+- Local use assumes a trusted care provider. The public demo allows visitors to create, view, and edit shared fictional records without signing in. Authentication and authorization are outside the MVP scope.
 
 ### Patient Lifecycle and Record Retention
 
@@ -112,7 +112,7 @@ Node.js + Express routes + TypeScript validation functions
       |
 Patient Repository + Firebase Admin SDK
       |
-Firestore Emulator
+Firestore Emulator (development and tests) or Cloud Firestore (public demo)
 ```
 
 - Keep frontend and backend in separate directories within one repository.
@@ -123,7 +123,8 @@ Firestore Emulator
 - Keep the backend simple: Express route handlers, plain TypeScript validation functions, a concrete patient repository, and Firebase Admin SDK initialization. Keep HTTP handling, validation, and database access separate without adding unnecessary layers.
 - Do not introduce a separate service layer, generic repositories or controllers, dependency injection frameworks, request factories, or complex composables for this MVP. Prefer direct function calls and straightforward data flow.
 - Keep Firebase configuration and credentials on the backend. Do not expose secrets to the frontend or commit them to Git.
-- Default to the local Firestore Emulator using a demo project ID. Fail safely if emulator configuration is missing rather than accidentally connecting to a production database.
+- Default to emulator mode and require a loopback emulator address and a local demo project ID. Development and automated tests use separate emulator instances and project IDs. Reject invalid or conflicting configuration at startup.
+- The public demo runs on Cloud Run. Express serves the built Vue app and the existing REST API from the same HTTPS origin. Cloud Firestore requires explicit cloud mode, a dedicated cloud demo project ID, and an unset emulator host. The Firebase Admin SDK uses Application Default Credentials from the Cloud Run runtime service account. Keep demo data fictional and separate from development and test data. See the [deployment runbook](docs/public-demo.md) for environment settings, access controls, and verification.
 
 ## 5. REST API
 
@@ -134,7 +135,7 @@ Firestore Emulator
 | GET | `/api/patients/:id` | View patient details | 200 |
 | PUT | `/api/patients/:id` | Update patient information | 200 |
 
-- `GET /api/patients` returns all patient summaries for client-side pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, with a deterministic document ID tie-breaker for equal timestamps. Exclude `createdAt` from API responses.
+- `GET /api/patients` returns all patient summaries for client-side pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, then by document ID descending for equal timestamps. Exclude `createdAt` from API responses.
 - Use consistent full-name formatting on both the frontend and backend. Trim name fields, omit blank middle names, and join the remaining name parts with a single space. Do not persist a redundant full-name field.
 - `GET /api/patients/:id` returns the complete patient record, including `id` and all patient fields. Fetch this endpoint each time View or Edit is selected; do not use the list summary as the detail record.
 - Return JSON responses. Error responses use `{ message: string, fieldErrors?: Record<string, string> }`. For a 400 response with validation errors tied to known editable fields, use `fieldErrors` to map each field name to its inline message. For malformed JSON, unknown fields, missing or invalid idempotency keys, 404 responses, and 500 responses, return `message` only. In the form, display field errors next to their inputs and show `message` as a general error when `fieldErrors` is absent.
@@ -150,7 +151,8 @@ Firestore Emulator
 ### Create Patient Request Idempotency
 
 - `POST /api/patients` requires a UUID in the `Idempotency-Key` request header. Return 400 if the header is missing or invalid. The JSON body continues to accept only editable patient fields. PUT does not require an idempotency key.
-- Use the validated UUID as the document ID in the existing patient collection and call Firestore `create()` with the validated patient data and server-generated `createdAt`. The creation path requires no additional collection, transaction, or third-party dependency. See [ADR 0001](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the rationale.
+- For a new operation, normalize the validated UUID to lowercase and use it as the document ID in the existing patient collection. Call Firestore `create()` with the validated patient data and server-generated `createdAt`. The creation path requires no additional collection, transaction, or third-party dependency. See [ADR 0001](docs/adr/0001-use-creation-uuid-as-patient-document-id.md) for the rationale.
+- Earlier versions used the key's original casing as the document ID. If the original key matches an existing legacy document ID exactly, return 200 with the current patient and its original ID. Preserve the document and its creation timestamp.
 - Return 201 and the created patient on the first successful write. If `create()` reports that the document already exists after validation, return 200 with the current patient and leave the document unchanged, even when the request body differs from the stored fields. A replay does not produce a 409. Distinct UUIDs represent separate operations, including when the patient data is identical.
 
 ## 6. UI/UX Requirements
@@ -238,7 +240,7 @@ Prioritize focused tests over broad coverage targets. Verify that:
 - In component tests, open one patient's details, close the dialog, and open another patient's details. Verify the older request was aborted. Settle it after the current response to verify it cannot overwrite the displayed data, and reject it while the current request is pending to verify it cannot clear loading or display an error.
 - Edit fetches the full record and opens a prefilled form. Create opens the shared form with empty fields. Cancel before submission sends no write request.
 - View and Edit target the correct unique ID even when multiple patients have identical names.
-- The list API returns patients newest first, including after a browser refresh. All records have a server-generated `createdAt` that remains unchanged on edit.
+- The list API returns patients newest first, including after a browser refresh, and breaks timestamp ties by descending document ID. All records have a server-generated `createdAt` that remains unchanged on edit.
 - Successful creates prepend the new summary, navigate to page one, and update the paginator (including when creating an eleventh record).
 - Successful edits replace the matching summary by ID without moving it or changing the current page.
 - Successful saves close the dialog without another list GET request. Failed saves preserve form values, list contents, and page position, and provide error feedback. An ordinary Cancel leaves local state unchanged.
@@ -278,7 +280,8 @@ Run relevant tests, type checks, and builds before considering the MVP complete.
 - Document that the backend test command manages its own temporary Firestore Emulator and can run alongside the development emulator.
 - Configure Firestore Emulator import/export so local data can survive normal shutdown and restart.
 - Provide an optional, repeatable seed command with fictional patients covering all four statuses and including `createdAt` timestamps. Use the fixed `seed-` IDs to create missing seed records and leave existing documents untouched.
-- Include an `.env.example` if environment variables are needed, without real credentials.
+- Local backend and seed commands read the checked-in, credential-free [backend/.env.development](backend/.env.development). Local setup requires no manually created environment file.
+- Keep the live demo URL in [README.md](README.md). Document cloud environment variables, deployment, and demo verification in the [deployment runbook](docs/public-demo.md).
 - Explain key technical decisions, assumptions, trade-offs, and known limitations concisely in README.md, including the summary-only list, fresh detail requests, newest-first ordering, local state updates after confirmed saves (and their lack of cross-client synchronization), and the difficulty of distinguishing identical names without opening details.
 - State that the MVP is not production-ready and must not be used with real patient information.
 
@@ -294,7 +297,7 @@ Do not implement the following unless explicitly requested:
 - Dashboards, analytics, or status statistics.
 - Appointments, medical records, billing, or insurance management.
 - Audit history, notifications, or real-time synchronization.
-- Cloud deployment, CI/CD infrastructure, or production compliance features.
+- Production deployment, CI/CD infrastructure, or production compliance features. The existing fictional-data Cloud Run demo is part of the project.
 - Microservices, caching, message queues, or complex state management libraries.
 - Additional frontend state management, routing, form management, HTTP client, or styling libraries and frameworks that are not required by the MVP (e.g., Pinia, Vue Router, VeeValidate, PrimeVue Forms, Axios, or Tailwind CSS).
 
