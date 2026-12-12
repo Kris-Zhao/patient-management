@@ -9,11 +9,13 @@ import Textarea from 'primevue/textarea';
 import { formatCalendarDate } from '../../../shared/dateOfBirth';
 import { patientStatuses, type Patient, type PatientFields } from '../../../shared/patient';
 import { validatePatientFields, type PatientFieldErrors } from '../../../shared/patientValidation';
-import { createPatient, PatientApiError } from '../patientApi';
+import { createPatient, getPatient, PatientApiError, updatePatient } from '../patientApi';
 
-const visible = defineModel<boolean>('visible', { required: true });
+const props = defineProps<{ visible: boolean; patientId: string | null }>();
 const emit = defineEmits<{
+  close: [];
   created: [patient: Patient];
+  updated: [patient: Patient];
 }>();
 
 type FormFields = Omit<PatientFields, 'status'> & { status: PatientFields['status'] | null };
@@ -23,15 +25,19 @@ function emptyFields(): FormFields {
 }
 
 const fields = reactive(emptyFields());
+const loading = ref(false);
+const loadError = ref(false);
 const saving = ref(false);
 const error = ref('');
 const fieldErrors = ref<PatientFieldErrors>({});
 const maxDateOfBirth = ref('');
 
-watch(visible, (open, _previous, onCleanup) => {
+watch([() => props.visible, () => props.patientId], async ([open, id], _previous, onCleanup) => {
   if (!open) return;
 
   Object.assign(fields, emptyFields());
+  loading.value = id !== null;
+  loadError.value = false;
   error.value = '';
   fieldErrors.value = {};
 
@@ -45,14 +51,31 @@ watch(visible, (open, _previous, onCleanup) => {
   }
   updateMaxDateOfBirth();
   onCleanup(() => window.clearTimeout(midnightTimer));
+
+  if (id === null) return;
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  onCleanup(() => controller.abort());
+  try {
+    const patient = await getPatient(id, signal);
+    if (!signal.aborted) {
+      const { firstName, middleName, lastName, dateOfBirth, status, address } = patient;
+      Object.assign(fields, { firstName, middleName, lastName, dateOfBirth, status, address });
+    }
+  } catch {
+    if (!signal.aborted) loadError.value = true;
+  } finally {
+    if (!signal.aborted) loading.value = false;
+  }
 }, { immediate: true });
 
 function close() {
-  if (!saving.value) visible.value = false;
+  if (!saving.value) emit('close');
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || loading.value || loadError.value) return;
 
   error.value = '';
   fieldErrors.value = {};
@@ -64,8 +87,13 @@ async function save() {
 
   saving.value = true;
   try {
-    const patient = await createPatient(result.fields, crypto.randomUUID());
-    emit('created', patient);
+    if (props.patientId === null) {
+      const patient = await createPatient(result.fields, crypto.randomUUID());
+      emit('created', patient);
+    } else {
+      const patient = await updatePatient(props.patientId, result.fields);
+      emit('updated', patient);
+    }
   } catch (failure) {
     if (failure instanceof PatientApiError && failure.status === 400 && failure.fieldErrors) {
       fieldErrors.value = failure.fieldErrors;
@@ -82,7 +110,7 @@ async function save() {
   <Dialog
     :visible="visible"
     modal
-    header="Add Patient"
+    :header="patientId === null ? 'Add Patient' : 'Edit Patient'"
     class="patient-dialog"
     :closable="!saving"
     :close-on-escape="!saving"
@@ -90,9 +118,13 @@ async function save() {
     @update:visible="close"
   >
     <form class="patient-form" novalidate @submit.prevent="save">
-      <Message v-if="error" severity="error" :closable="false">{{ error }}</Message>
+      <p v-if="loading" role="status">Loading patient details…</p>
+      <Message v-else-if="loadError" severity="error" :closable="false">
+        Could not load the patient details. Close this dialog and try again.
+      </Message>
+      <Message v-else-if="error" severity="error" :closable="false">{{ error }}</Message>
 
-      <fieldset :disabled="saving">
+      <fieldset v-if="!loading && !loadError" :disabled="saving">
         <div class="form-field">
           <label for="firstName">First name</label>
           <InputText
@@ -159,7 +191,7 @@ async function save() {
 
       <div class="dialog-actions">
         <Button type="button" label="Cancel" severity="secondary" outlined :disabled="saving" @click="close" />
-        <Button type="submit" label="Save" :loading="saving" />
+        <Button v-if="!loading && !loadError" type="submit" label="Save" :loading="saving" />
       </div>
     </form>
   </Dialog>

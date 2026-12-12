@@ -44,6 +44,14 @@ export function createPatient(fields: PatientFields, operationId: string): Promi
   });
 }
 
-export function getPatient(id: string): Promise<Patient> {
-  return request(`/${encodeURIComponent(id)}`);
+export function getPatient(id: string, signal: AbortSignal): Promise<Patient> {
+  return request(`/${encodeURIComponent(id)}`, { signal });
+}
+
+export function updatePatient(id: string, fields: PatientFields): Promise<Patient> {
+  return request(`/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
 }

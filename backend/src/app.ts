@@ -1,6 +1,6 @@
 import express, { type ErrorRequestHandler } from 'express';
 import { readPatientFields } from './patientInput.js';
-import { createPatient, getPatient, listPatients } from './patientRepository.js';
+import { createPatient, getPatient, listPatients, updatePatient } from './patientRepository.js';
 
 export const app = express();
 app.use(express.json());
@@ -28,6 +28,23 @@ app.post('/api/patients', async (request, response) => {
 app.get('/api/patients/:id', async (request, response) => {
   const { id } = request.params;
   const patient = id.includes('/') ? null : await getPatient(id);
+  if (!patient) {
+    response.status(404).json({ message: 'Patient not found.' });
+    return;
+  }
+
+  response.json(patient);
+});
+
+app.put('/api/patients/:id', async (request, response) => {
+  const input = readPatientFields(request.body);
+  if ('error' in input) {
+    response.status(400).json(input.error);
+    return;
+  }
+
+  const { id } = request.params;
+  const patient = id.includes('/') ? null : await updatePatient(id, input.fields);
   if (!patient) {
     response.status(404).json({ message: 'Patient not found.' });
     return;

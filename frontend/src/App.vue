@@ -13,8 +13,8 @@ import { listPatients } from './patientApi';
 const patients = ref<PatientSummary[]>([]);
 const loading = ref(true);
 const listError = ref(false);
-const creating = ref(false);
-const viewedPatientId = ref<string | null>(null);
+const firstRow = ref(0);
+const dialog = ref<{ mode: 'create' } | { mode: 'view' | 'edit'; id: string } | null>(null);
 
 const statusSeverity: Record<PatientStatus, string> = {
   Inquiry: 'info',
@@ -34,8 +34,15 @@ onMounted(async () => {
 });
 
 function addCreatedPatient(patient: Patient) {
-  patients.value = [summarizePatient(patient), ...patients.value];
-  creating.value = false;
+  patients.value = [summarizePatient(patient), ...patients.value.filter((entry) => entry.id !== patient.id)];
+  firstRow.value = 0;
+  dialog.value = null;
+}
+
+function replaceEditedPatient(patient: Patient) {
+  const summary = summarizePatient(patient);
+  patients.value = patients.value.map((entry) => entry.id === summary.id ? summary : entry);
+  dialog.value = null;
 }
 </script>
 
@@ -50,7 +57,7 @@ function addCreatedPatient(patient: Patient) {
   <main class="patient-page">
     <div class="page-heading">
       <h1>Patients</h1>
-      <Button label="Add Patient" icon="pi pi-plus" :disabled="loading" @click="creating = true" />
+      <Button label="Add Patient" icon="pi pi-plus" :disabled="loading" @click="dialog = { mode: 'create' }" />
     </div>
 
     <Message v-if="listError" severity="error" :closable="false">
@@ -58,8 +65,11 @@ function addCreatedPatient(patient: Patient) {
     </Message>
 
     <DataTable
+      v-model:first="firstRow"
       :value="patients"
-      :loading="loading"
+      :loading="loading && patients.length === 0"
+      paginator
+      :rows="10"
       data-key="id"
       class="patient-table"
       :table-props="{ 'aria-label': 'Patients' }"
@@ -77,12 +87,21 @@ function addCreatedPatient(patient: Patient) {
       </Column>
       <Column header="Actions">
         <template #body="{ data }: { data: PatientSummary }">
-          <Button label="View" size="small" severity="secondary" outlined @click="viewedPatientId = data.id" />
+          <div class="row-actions">
+            <Button label="View" size="small" severity="secondary" outlined @click="dialog = { mode: 'view', id: data.id }" />
+            <Button label="Edit" size="small" severity="secondary" outlined :disabled="loading" @click="dialog = { mode: 'edit', id: data.id }" />
+          </div>
         </template>
       </Column>
     </DataTable>
   </main>
 
-  <PatientFormDialog v-model:visible="creating" @created="addCreatedPatient" />
-  <PatientDetailsDialog v-model:patient-id="viewedPatientId" />
+  <PatientFormDialog
+    :visible="dialog?.mode === 'create' || dialog?.mode === 'edit'"
+    :patient-id="dialog?.mode === 'edit' ? dialog.id : null"
+    @close="dialog = null"
+    @created="addCreatedPatient"
+    @updated="replaceEditedPatient"
+  />
+  <PatientDetailsDialog :patient-id="dialog?.mode === 'view' ? dialog.id : null" @close="dialog = null" />
 </template>

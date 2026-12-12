@@ -3,13 +3,14 @@ import PrimeVue from 'primevue/config';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Patient } from '../../shared/patient';
 import App from './App.vue';
-import { createPatient, getPatient, listPatients, PatientApiError } from './patientApi';
+import { createPatient, getPatient, listPatients, PatientApiError, updatePatient } from './patientApi';
 
 vi.mock('./patientApi', async (importOriginal) => ({
   ...await importOriginal<typeof import('./patientApi')>(),
   createPatient: vi.fn(),
   getPatient: vi.fn(),
   listPatients: vi.fn(),
+  updatePatient: vi.fn(),
 }));
 
 const existingPatient = { id: 'existing-patient', fullName: 'Eli Vale', status: 'Active' } as const;
@@ -35,6 +36,12 @@ function button(label: string, scope: ParentNode = document) {
   return match;
 }
 
+function paginatorButton(label: string) {
+  const control = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!control) throw new Error(`Could not find paginator button "${label}"`);
+  return control;
+}
+
 function inputField(id: string) {
   const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`);
   if (!input) throw new Error(`Could not find input "${id}"`);
@@ -47,9 +54,9 @@ function fillInput(id: string, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function addPatientDialog() {
+function patientDialog() {
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-  if (!dialog) throw new Error('Could not find Add Patient dialog');
+  if (!dialog) throw new Error('Could not find patient dialog');
   return dialog;
 }
 
@@ -57,7 +64,17 @@ async function openAddPatient() {
   await flushPromises();
   button('Add Patient').click();
   await flushPromises();
-  return addPatientDialog();
+  return patientDialog();
+}
+
+async function selectStatus(dialog: HTMLElement, status: Patient['status']) {
+  dialog.querySelector<HTMLElement>('[role="combobox"]')?.click();
+  await flushPromises();
+  const option = [...dialog.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find((element) => element.textContent === status);
+  if (!option) throw new Error(`Could not find ${status} in the status menu`);
+  option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await flushPromises();
 }
 
 async function fillPatientForm(dialog: HTMLElement) {
@@ -65,13 +82,25 @@ async function fillPatientForm(dialog: HTMLElement) {
   fillInput('lastName', fields.lastName);
   fillInput('dateOfBirth', fields.dateOfBirth);
   fillInput('address', fields.address);
-  dialog.querySelector<HTMLElement>('[role="combobox"]')?.click();
-  await flushPromises();
-  const option = [...dialog.querySelectorAll<HTMLElement>('[role="option"]')]
-    .find((element) => element.textContent === fields.status);
-  if (!option) throw new Error('Could not find Inquiry in the status menu');
-  option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  await flushPromises();
+  await selectStatus(dialog, fields.status);
+}
+
+function patientSummaries(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `patient-${index + 1}`,
+    fullName: `Patient ${index + 1}`,
+    status: 'Active' as const,
+  }));
+}
+
+function pendingPatient() {
+  let resolve!: (patient: Patient) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<Patient>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 beforeEach(() => {
@@ -230,7 +259,7 @@ it('locks editing and dismissal while saving and restores them after a message-o
     dialog.parentElement?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     dialog.parentElement?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     await flushPromises();
-    expect(addPatientDialog()).toBe(dialog);
+    expect(patientDialog()).toBe(dialog);
 
     rejectSave(new PatientApiError('The request is malformed.', 400));
     await flushPromises();
@@ -283,7 +312,271 @@ it('fetches full details by ID each time View is opened for same-name patients',
     await flushPromises();
 
     expect((await viewRow(0)).textContent).toContain('12 Fiction Lane');
-    expect(vi.mocked(getPatient).mock.calls).toEqual([[first.id], [second.id], [first.id]]);
+    expect(vi.mocked(getPatient).mock.calls).toEqual([
+      [first.id, expect.any(AbortSignal)], [second.id, expect.any(AbortSignal)], [first.id, expect.any(AbortSignal)],
+    ]);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('prefills the shared form from fresh details and saves a complete edit by ID', async () => {
+  const patient = { id: existingPatient.id, ...fields, firstName: 'Eli', middleName: 'June', status: 'Active' } as const;
+  const updated = { ...patient, middleName: '' };
+  vi.mocked(listPatients).mockResolvedValue([existingPatient]);
+  vi.mocked(getPatient).mockResolvedValue(patient);
+  vi.mocked(updatePatient).mockResolvedValue(updated);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    button('Edit').click();
+    await flushPromises();
+    const dialog = patientDialog();
+    expect(dialog.textContent).toContain('Edit Patient');
+    expect(inputField('middleName').value).toBe('June');
+    expect(inputField('dateOfBirth').value).toBe('1993-04-17');
+    expect(inputField('address').value).toBe('10 Fiction Lane');
+
+    fillInput('middleName', ' ');
+    button('Save', dialog).click();
+    await flushPromises();
+
+    expect(updatePatient).toHaveBeenCalledWith(existingPatient.id, {
+      firstName: 'Eli', middleName: '', lastName: 'Vale', dateOfBirth: '1993-04-17',
+      status: 'Active', address: '10 Fiction Lane',
+    });
+    expect(createPatient).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('keeps the edit form unavailable when the details request fails', async () => {
+  const request = pendingPatient();
+  vi.mocked(listPatients).mockResolvedValue([existingPatient]);
+  vi.mocked(getPatient).mockReturnValue(request.promise);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    button('Edit').click();
+    await flushPromises();
+    const dialog = patientDialog();
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Loading patient details');
+    expect(dialog.querySelector('input, textarea, button[type="submit"]')).toBeNull();
+
+    request.reject(new PatientApiError('Patient not found.', 404));
+    await flushPromises();
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Could not load the patient details.');
+    expect(dialog.querySelector('input, textarea, button[type="submit"]')).toBeNull();
+    button('Cancel', dialog).click();
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(updatePatient).not.toHaveBeenCalled();
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('uses the default paginator boundaries for an empty list', async () => {
+  vi.mocked(listPatients).mockResolvedValue([]);
+  const wrapper = mountApp();
+
+  try {
+    expect(button('Add Patient').disabled).toBe(true);
+    await flushPromises();
+    expect(wrapper.get('tbody').text()).toBe('No patients yet.');
+    expect(button('Add Patient').disabled).toBe(false);
+    for (const label of ['First Page', 'Previous Page', 'Next Page', 'Last Page']) {
+      expect(paginatorButton(label).disabled).toBe(true);
+    }
+    expect(wrapper.find('[role="combobox"]').exists()).toBe(false);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('shows the list error and restores Add Patient when loading fails', async () => {
+  vi.mocked(listPatients).mockRejectedValue(new Error('List unavailable'));
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain('Could not load patients.');
+    expect(wrapper.get('tbody').text()).toBe('Patient list unavailable.');
+    expect(button('Add Patient').disabled).toBe(false);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('adds an eleventh record to the paginator and returns to page one after creating from page two', async () => {
+  vi.mocked(listPatients).mockResolvedValue(patientSummaries(10));
+  vi.mocked(createPatient)
+    .mockResolvedValueOnce({ id: 'patient-11', ...fields })
+    .mockResolvedValueOnce({ id: 'patient-12', ...fields, firstName: 'Lina' });
+  const wrapper = mountApp();
+
+  try {
+    let dialog = await openAddPatient();
+    expect(paginatorButton('Next Page').disabled).toBe(true);
+    await fillPatientForm(dialog);
+    button('Save', dialog).click();
+    await flushPromises();
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(10);
+    expect(wrapper.get('tbody td').text()).toBe('Mira Vale');
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    paginatorButton('Next Page').click();
+    await flushPromises();
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1);
+    expect(wrapper.get('tbody td').text()).toBe('Patient 10');
+    expect(paginatorButton('Next Page').disabled).toBe(true);
+    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
+
+    dialog = await openAddPatient();
+    await fillPatientForm(dialog);
+    fillInput('firstName', 'Lina');
+    button('Save', dialog).click();
+    await flushPromises();
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(10);
+    expect(wrapper.get('tbody td').text()).toBe('Lina Vale');
+    expect(paginatorButton('First Page').disabled).toBe(true);
+    expect(paginatorButton('Next Page').disabled).toBe(false);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('preserves the later page on failed edits and replaces only the matching row after a confirmed edit to Churned', async () => {
+  const rowSummaries = patientSummaries(12);
+  rowSummaries[10].fullName = 'Mira Vale';
+  rowSummaries[11].fullName = 'Mira Vale';
+  const patient = { ...fields, id: 'patient-12', status: 'Active' } as const;
+  const updated = { ...patient, firstName: 'Lina', status: 'Churned' } as const;
+  vi.mocked(listPatients).mockResolvedValue(rowSummaries);
+  vi.mocked(getPatient).mockResolvedValueOnce(patient).mockResolvedValue(updated);
+  vi.mocked(updatePatient)
+    .mockRejectedValueOnce(new PatientApiError('Could not save patient.', 500))
+    .mockResolvedValueOnce(updated);
+  const wrapper = mountApp();
+
+  function visiblePatients() {
+    return wrapper.findAll('tbody tr').map((row) => {
+      const [name, status] = row.findAll('td');
+      return [name.text(), status.text()];
+    });
+  }
+
+  try {
+    await flushPromises();
+    paginatorButton('Last Page').click();
+    await flushPromises();
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
+    button('Edit', wrapper.findAll('tbody tr')[1].element).click();
+    await flushPromises();
+    const form = patientDialog();
+    fillInput('firstName', 'Lina');
+    await selectStatus(form, 'Churned');
+    button('Save', form).click();
+    await flushPromises();
+
+    expect(form.textContent).toContain('Could not save patient.');
+    expect(inputField('firstName').value).toBe('Lina');
+    expect(form.querySelector('[role="combobox"]')?.textContent).toContain('Churned');
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
+    expect(paginatorButton('Last Page').disabled).toBe(true);
+
+    button('Save', form).click();
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(updatePatient).toHaveBeenLastCalledWith('patient-12', { ...fields, firstName: 'Lina', status: 'Churned' });
+
+    button('View', wrapper.findAll('tbody tr')[1].element).click();
+    await flushPromises();
+    expect(patientDialog().textContent).toContain('Churned');
+    button('Close', patientDialog()).click();
+    await flushPromises();
+    button('Edit', wrapper.findAll('tbody tr')[1].element).click();
+    await flushPromises();
+    expect(inputField('firstName').value).toBe('Lina');
+    expect(patientDialog().querySelector('[role="combobox"]')?.textContent).toContain('Churned');
+    button('Cancel', patientDialog()).click();
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(updatePatient).toHaveBeenCalledTimes(2);
+    expect(getPatient).toHaveBeenCalledTimes(3);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it.each([
+  { action: 'View', dismiss: 'Close', stale: 'resolves' },
+  { action: 'View', dismiss: 'Close', stale: 'rejects' },
+  { action: 'Edit', dismiss: 'Cancel', stale: 'resolves' },
+  { action: 'Edit', dismiss: 'Cancel', stale: 'rejects' },
+])('$action ignores a canceled detail request that $stale late', async ({ action, dismiss, stale }) => {
+  const oldRequest = pendingPatient();
+  const currentRequest = pendingPatient();
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: 'first-mira', fullName: 'Mira Vale', status: 'Inquiry' },
+    { id: 'second-mira', fullName: 'Mira Vale', status: 'Active' },
+  ]);
+  vi.mocked(getPatient).mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(currentRequest.promise);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    const [first, second] = wrapper.findAll('tbody tr');
+    button(action, first.element).click();
+    await flushPromises();
+    expect(patientDialog().querySelector('[role="status"]')?.textContent).toContain('Loading patient details');
+    const [firstId, firstSignal] = vi.mocked(getPatient).mock.calls[0];
+    expect(firstId).toBe('first-mira');
+    expect(firstSignal.aborted).toBe(false);
+
+    button(dismiss, patientDialog()).click();
+    await flushPromises();
+    expect(firstSignal.aborted).toBe(true);
+    button(action, second.element).click();
+    await flushPromises();
+    expect(getPatient).toHaveBeenLastCalledWith('second-mira', expect.any(AbortSignal));
+
+    if (stale === 'rejects') {
+      oldRequest.reject(new Error('Old request failed'));
+      await flushPromises();
+      expect(patientDialog().querySelector('[role="status"]')?.textContent).toContain('Loading patient details');
+      expect(patientDialog().querySelector('[role="alert"]')).toBeNull();
+    }
+
+    currentRequest.resolve({ ...fields, id: 'second-mira', address: '45 Story Road' });
+    await flushPromises();
+    if (stale === 'resolves') {
+      oldRequest.resolve({ ...fields, id: 'first-mira', address: '10 Fiction Lane' });
+      await flushPromises();
+    }
+
+    const dialog = patientDialog();
+    expect(dialog.querySelector('[role="status"], [role="alert"]')).toBeNull();
+    if (action === 'Edit') {
+      expect(inputField('address').value).toBe('45 Story Road');
+    } else {
+      expect(dialog.textContent).toContain('45 Story Road');
+      expect(dialog.textContent).not.toContain('10 Fiction Lane');
+    }
   } finally {
     wrapper.unmount();
   }

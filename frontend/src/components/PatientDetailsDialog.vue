@@ -6,27 +6,29 @@ import Message from 'primevue/message';
 import type { Patient } from '../../../shared/patient';
 import { getPatient } from '../patientApi';
 
-const patientId = defineModel<string | null>('patientId', { required: true });
+const props = defineProps<{ patientId: string | null }>();
+const emit = defineEmits<{ close: [] }>();
 const patient = ref<Patient | null>(null);
 const loading = ref(false);
 const error = ref('');
 
-watch(patientId, async (id, _previousId, onCleanup) => {
+watch(() => props.patientId, async (id, _previousId, onCleanup) => {
   if (!id) return;
 
   patient.value = null;
   loading.value = true;
   error.value = '';
 
-  let current = true;
-  onCleanup(() => { current = false; });
+  const controller = new AbortController();
+  const { signal } = controller;
+  onCleanup(() => controller.abort());
   try {
-    const result = await getPatient(id);
-    if (current) patient.value = result;
+    const result = await getPatient(id, signal);
+    if (!signal.aborted) patient.value = result;
   } catch {
-    if (current) error.value = 'Could not load the patient details. Close this dialog and try again.';
+    if (!signal.aborted) error.value = 'Could not load the patient details. Close this dialog and try again.';
   } finally {
-    if (current) loading.value = false;
+    if (!signal.aborted) loading.value = false;
   }
 });
 </script>
@@ -37,7 +39,7 @@ watch(patientId, async (id, _previousId, onCleanup) => {
     modal
     header="Patient Details"
     class="patient-dialog"
-    @update:visible="patientId = null"
+    @update:visible="emit('close')"
   >
     <p v-if="loading" role="status">Loading patient details…</p>
     <Message v-else-if="error" severity="error" :closable="false">{{ error }}</Message>
@@ -69,7 +71,7 @@ watch(patientId, async (id, _previousId, onCleanup) => {
     </dl>
 
     <div class="dialog-actions">
-      <Button label="Close" severity="secondary" outlined @click="patientId = null" />
+      <Button label="Close" severity="secondary" outlined @click="emit('close')" />
     </div>
   </Dialog>
 </template>

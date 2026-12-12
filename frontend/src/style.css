@@ -64,6 +64,12 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .patient-dialog {
   width: min(34rem, calc(100vw - 2rem));
 }
