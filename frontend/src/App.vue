@@ -5,8 +5,9 @@ import Column from 'primevue/column';
 import DataTable from 'primevue/datatable';
 import InputText from 'primevue/inputtext';
 import Message from 'primevue/message';
+import Select from 'primevue/select';
 import Tag from 'primevue/tag';
-import { summarizePatient, type Patient, type PatientStatus, type PatientSummary } from '../../shared/patient';
+import { patientStatuses, summarizePatient, type Patient, type PatientStatus, type PatientSummary } from '../../shared/patient';
 import PatientDetailsDialog from './components/PatientDetailsDialog.vue';
 import PatientFormDialog from './components/PatientFormDialog.vue';
 import { listPatients } from './patientApi';
@@ -14,6 +15,9 @@ import { listPatients } from './patientApi';
 const isPublicDemo = import.meta.env.VITE_PUBLIC_DEMO === 'true';
 const patients = ref<PatientSummary[]>([]);
 const nameSearch = ref('');
+const allStatuses = 'All statuses';
+const statusOptions = [allStatuses, ...patientStatuses];
+const selectedStatus = ref<PatientStatus | typeof allStatuses>(allStatuses);
 const loading = ref(true);
 const listError = ref<'initial' | 'refresh' | null>(null);
 const firstRow = ref(0);
@@ -21,7 +25,12 @@ const pageSize = 10;
 const dialog = ref<{ mode: 'create' } | { mode: 'view' | 'edit'; id: string } | null>(null);
 
 const nameQuery = computed(() => nameSearch.value.trim().toLowerCase());
-const matchingPatients = computed(() => patients.value.filter(matchesNameSearch));
+const matchingPatients = computed(() => patients.value.filter(matchesListCriteria));
+
+function matchesListCriteria(patient: PatientSummary) {
+  const status = selectedStatus.value;
+  return (status === allStatuses || patient.status === status) && matchesNameSearch(patient);
+}
 
 function matchesNameSearch(patient: PatientSummary) {
   const fullName = patient.fullName.toLowerCase();
@@ -41,7 +50,7 @@ function matchesNameSearch(patient: PatientSummary) {
   );
 }
 
-watch(nameSearch, () => {
+watch([nameSearch, selectedStatus], () => {
   firstRow.value = 0;
 });
 
@@ -82,7 +91,7 @@ function closeForm(unconfirmedCreate: boolean) {
 function addCreatedPatient(patient: Patient) {
   const summary = summarizePatient(patient);
   patients.value = [summary, ...patients.value.filter((entry) => entry.id !== summary.id)];
-  if (matchesNameSearch(summary)) {
+  if (matchesListCriteria(summary)) {
     firstRow.value = 0;
   } else {
     keepPageInRange();
@@ -107,10 +116,7 @@ function replaceEditedPatient(patient: Patient) {
   </header>
 
   <main class="patient-page">
-    <div class="page-heading">
-      <h1>Patients</h1>
-      <Button label="Add Patient" icon="pi pi-plus" :disabled="loading" @click="dialog = { mode: 'create' }" />
-    </div>
+    <h1 class="page-heading">Patients</h1>
 
     <Message v-if="isPublicDemo" severity="warn" :closable="false">
       Public demo. Anyone can view and edit these shared records. Enter fictional information only.
@@ -124,9 +130,29 @@ function replaceEditedPatient(patient: Patient) {
       <Button label="Retry Refresh" severity="warn" size="small" text :disabled="loading" @click="loadPatients('refresh')" />
     </Message>
 
-    <div class="form-field patient-search">
-      <label for="nameSearch">Name Search</label>
-      <InputText id="nameSearch" v-model="nameSearch" type="search" fluid />
+    <div class="patient-list-controls">
+      <div class="form-field">
+        <label for="nameSearch">Name Search</label>
+        <InputText id="nameSearch" v-model="nameSearch" type="search" fluid />
+      </div>
+      <div class="form-field">
+        <label id="status-filter-label" for="status-filter">Status Filter</label>
+        <Select
+          v-model="selectedStatus"
+          input-id="status-filter"
+          aria-labelledby="status-filter-label"
+          :options="statusOptions"
+          append-to="self"
+          fluid
+        />
+      </div>
+      <Button
+        class="add-patient-button"
+        label="Add Patient"
+        icon="pi pi-plus"
+        :disabled="loading"
+        @click="dialog = { mode: 'create' }"
+      />
     </div>
 
     <DataTable

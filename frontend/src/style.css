@@ -36,16 +36,7 @@ body {
 }
 
 .page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-h1 {
-  margin: 0;
+  margin: 0 0 1.25rem;
   font-size: clamp(1.9rem, 5vw, 2.5rem);
   letter-spacing: -0.04em;
 }
@@ -97,9 +88,22 @@ h1 {
   gap: 0.35rem;
 }
 
-.patient-search {
-  max-width: 20rem;
+.patient-list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem;
   margin-bottom: 1rem;
+}
+
+.patient-list-controls .form-field {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 20rem;
+}
+
+.add-patient-button {
+  margin-inline-start: auto;
 }
 
 .form-field label,
@@ -142,6 +146,11 @@ h1 {
   .patient-page {
     margin-top: 2rem;
     padding-inline: 0.75rem;
+  }
+
+  .patient-list-controls .form-field {
+    flex-basis: 100%;
+    max-width: none;
   }
 
   .patient-form fieldset {

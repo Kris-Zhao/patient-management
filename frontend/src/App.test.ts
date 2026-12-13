@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Patient, PatientSummary } from '../../shared/patient';
+import type { Patient, PatientFields, PatientSummary } from '../../shared/patient';
 import App from './App.vue';
 import { createPatient, getPatient, listPatients, PatientApiError, updatePatient } from './patientApi';
 
@@ -32,6 +32,10 @@ function mountApp(stubTransitions = true) {
 
 function nameSearchInput(wrapper: ReturnType<typeof mountApp>) {
   return wrapper.get<HTMLInputElement>('input[type="search"]');
+}
+
+function statusFilter(wrapper: ReturnType<typeof mountApp>) {
+  return wrapper.get<HTMLElement>('[role="combobox"][aria-labelledby="status-filter-label"]');
 }
 
 function button(label: string, scope: ParentNode = document) {
@@ -72,21 +76,31 @@ async function openAddPatient() {
 }
 
 async function selectStatus(dialog: HTMLElement, status: Patient['status']) {
-  dialog.querySelector<HTMLElement>('[role="combobox"]')?.click();
+  const control = dialog.querySelector<HTMLElement>('[role="combobox"]');
+  if (!control) throw new Error('Could not find the form status control');
+  await chooseStatus(control, dialog, status);
+}
+
+async function selectStatusFilter(wrapper: ReturnType<typeof mountApp>, status: Patient['status'] | 'All statuses') {
+  await chooseStatus(statusFilter(wrapper).element, wrapper.get('main').element, status);
+}
+
+async function chooseStatus(control: HTMLElement, scope: ParentNode, status: string) {
+  control.click();
   await flushPromises();
-  const option = [...dialog.querySelectorAll<HTMLElement>('[role="option"]')]
+  const option = [...scope.querySelectorAll<HTMLElement>('[role="option"]')]
     .find((element) => element.textContent === status);
   if (!option) throw new Error(`Could not find ${status} in the status menu`);
   option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  await flushPromises();
+  await vi.waitFor(() => expect(control.getAttribute('aria-expanded')).toBe('false'));
 }
 
-async function fillPatientForm(dialog: HTMLElement) {
-  fillInput('firstName', fields.firstName);
-  fillInput('lastName', fields.lastName);
-  fillInput('dateOfBirth', fields.dateOfBirth);
-  fillInput('address', fields.address);
-  await selectStatus(dialog, fields.status);
+async function fillPatientForm(dialog: HTMLElement, values: PatientFields = fields) {
+  fillInput('firstName', values.firstName);
+  fillInput('lastName', values.lastName);
+  fillInput('dateOfBirth', values.dateOfBirth);
+  fillInput('address', values.address);
+  await selectStatus(dialog, values.status);
 }
 
 function patientSummaries(count: number) {
@@ -155,7 +169,7 @@ it('opens an empty form and prepends a confirmed create without refetching the l
     expect(dialog.textContent).toContain('Select status');
 
     await fillPatientForm(dialog);
-    expect(document.querySelector('[role="combobox"]')?.textContent).toContain('Inquiry');
+    expect(dialog.querySelector('[role="combobox"]')?.textContent).toContain('Inquiry');
     expect(dialog.querySelector('form')?.checkValidity()).toBe(true);
     button('Save').click();
     await flushPromises();
@@ -322,6 +336,7 @@ it.each([
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('a');
+    await selectStatusFilter(wrapper, 'Active');
     paginatorButton('Next Page').click();
     const dialog = await openAddPatient();
     await fillPatientForm(dialog);
@@ -350,10 +365,11 @@ it.each([
     expect(original).toEqual([fields, operationId]);
     expect(repeated).toEqual(original);
 
-    retry.resolve({ id: operationId, ...fields, firstName: 'Lina' });
+    retry.resolve({ id: operationId, ...fields, firstName: 'Lina', status: 'Active' });
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
     expect(wrapper.get('tbody td').text()).toBe('Lina Vale');
     expect(paginatorButton('Previous Page').disabled).toBe(true);
     paginatorButton('Next Page').click();
@@ -396,6 +412,7 @@ it.each([
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('a');
+    await selectStatusFilter(wrapper, 'Active');
     paginatorButton('Next Page').click();
     const dialog = await openAddPatient();
     await fillPatientForm(dialog);
@@ -430,6 +447,7 @@ it.each([
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('may be out of date');
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
     expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
     expect(paginatorButton('Previous Page').disabled).toBe(false);
     expect(paginatorButton('Next Page').disabled).toBe(true);
@@ -443,11 +461,13 @@ it.each([
     expect(button('Retry Refresh').disabled).toBe(true);
     expect(button('Add Patient').disabled).toBe(true);
     expect(button('Edit').disabled).toBe(true);
-    const savedSummary = { id: 'saved-patient', fullName: 'Mira Vale', status: 'Inquiry' } as const;
-    retryRefresh.resolve([nonmatching, savedSummary, ...summaries.slice(0, retainedRows)]);
+    const savedSummary = { id: 'saved-patient', fullName: 'Mira Vale', status: 'Active' } as const;
+    const otherStatus = { id: 'lina-vale', fullName: 'Lina Vale', status: 'Inquiry' } as const;
+    retryRefresh.resolve([nonmatching, otherStatus, savedSummary, ...summaries.slice(0, retainedRows)]);
     await flushPromises();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
     expect(wrapper.get('tbody td').text()).toBe(expectedFirstRow);
     expect(paginatorButton('Previous Page').disabled).toBe(previousDisabled);
     expect(button('Add Patient').disabled).toBe(false);
@@ -682,6 +702,78 @@ it('searches the complete list by Full Name before pagination without fetching a
   }
 });
 
+it('combines Name Search and Status Filter before pagination without sending requests', async () => {
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: 'mira', fullName: 'Mira Patient', status: 'Inquiry' },
+    { id: 'nora', fullName: 'Nora Patient', status: 'Onboarding' },
+    { id: 'eli', fullName: 'Eli Patient', status: 'Churned' },
+    { id: 'lina', fullName: 'Lina Vale', status: 'Active' },
+    ...patientSummaries(12),
+  ]);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    const search = nameSearchInput(wrapper);
+    const filter = statusFilter(wrapper);
+    expect(wrapper.get('#status-filter-label').text()).toBe('Status Filter');
+    expect(filter.attributes('tabindex')).toBe('0');
+    expect(filter.text()).toBe('All statuses');
+    expect(visibleNames().slice(0, 4)).toEqual(['Mira Patient', 'Nora Patient', 'Eli Patient', 'Lina Vale']);
+    await search.setValue('patient');
+    paginatorButton('Next Page').click();
+    await flushPromises();
+
+    await filter.trigger('keydown', { code: 'ArrowDown' });
+    expect(wrapper.findAll('[role="option"]').map((option) => option.text()))
+      .toEqual(['All statuses', 'Inquiry', 'Onboarding', 'Active', 'Churned']);
+    await filter.trigger('keydown', { code: 'ArrowDown' });
+    await filter.trigger('keydown', { code: 'Enter' });
+    await vi.waitFor(() => expect(filter.attributes('aria-expanded')).toBe('false'));
+    expect(filter.text()).toBe('Inquiry');
+    expect(visibleNames()).toEqual(['Mira Patient']);
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    expect(search.element.value).toBe('patient');
+
+    await selectStatusFilter(wrapper, 'Onboarding');
+    expect(visibleNames()).toEqual(['Nora Patient']);
+    await selectStatusFilter(wrapper, 'Churned');
+    expect(visibleNames()).toEqual(['Eli Patient']);
+    await selectStatusFilter(wrapper, 'Active');
+    expect(visibleNames()).toEqual(patientSummaries(10).map((patient) => patient.fullName));
+    paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
+
+    await selectStatusFilter(wrapper, 'All statuses');
+    expect(search.element.value).toBe('patient');
+    expect(visibleNames().slice(0, 3)).toEqual(['Mira Patient', 'Nora Patient', 'Eli Patient']);
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    expect(paginatorButton('Next Page').disabled).toBe(false);
+    await selectStatusFilter(wrapper, 'Active');
+    paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
+
+    await search.setValue('');
+    expect(filter.text()).toBe('Active');
+    expect(visibleNames().slice(0, 2)).toEqual(['Lina Vale', 'Patient 1']);
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    await search.setValue('mira');
+    expect(wrapper.get('tbody').text()).toBe('No patients match your search or filters.');
+    expect(filter.text()).toBe('Active');
+    await selectStatusFilter(wrapper, 'All statuses');
+    expect(search.element.value).toBe('mira');
+    expect(visibleNames()).toEqual(['Mira Patient']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+    expect(getPatient).not.toHaveBeenCalled();
+    expect(createPatient).not.toHaveBeenCalled();
+    expect(updatePatient).not.toHaveBeenCalled();
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it('uses the default paginator boundaries for an empty list', async () => {
   vi.mocked(listPatients).mockResolvedValue([]);
   const wrapper = mountApp();
@@ -696,7 +788,7 @@ it('uses the default paginator boundaries for an empty list', async () => {
     for (const label of ['First Page', 'Previous Page', 'Next Page', 'Last Page']) {
       expect(paginatorButton(label).disabled).toBe(true);
     }
-    expect(wrapper.find('[role="combobox"]').exists()).toBe(false);
+    expect(wrapper.get('nav').find('[role="combobox"]').exists()).toBe(false);
   } finally {
     wrapper.unmount();
   }
@@ -758,55 +850,61 @@ it('adds an eleventh record to the paginator and returns to page one after creat
   }
 });
 
-it('keeps the search page for a nonmatching create and prepends a matching create on page one', async () => {
+it.each([
+  { firstName: 'Nora', lastName: 'Patient', status: 'Active', matches: true },
+  { firstName: 'Nora', lastName: 'Patient', status: 'Inquiry', matches: false },
+  { firstName: 'Mira', lastName: 'Vale', status: 'Active', matches: false },
+] as const)('creates $firstName $lastName ($status) from page two with both criteria applied', async ({
+  firstName, lastName, status, matches,
+}) => {
   vi.mocked(listPatients).mockResolvedValue(patientSummaries(12));
-  vi.mocked(createPatient)
-    .mockResolvedValueOnce({ id: 'new-mira', ...fields })
-    .mockResolvedValueOnce({ id: 'new-nora', ...fields, firstName: 'Nora', lastName: 'Patient' });
+  vi.mocked(createPatient).mockResolvedValueOnce({ ...fields, id: 'new-patient', firstName, lastName, status });
   const wrapper = mountApp();
 
   try {
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('patient');
+    await selectStatusFilter(wrapper, 'Active');
     paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
 
-    let form = await openAddPatient();
-    await fillPatientForm(form);
+    const form = await openAddPatient();
+    await fillPatientForm(form, { ...fields, firstName, lastName, status });
     button('Save', form).click();
     await flushPromises();
 
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(search.element.value).toBe('patient');
-    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
-    expect(paginatorButton('Previous Page').disabled).toBe(false);
+    expect(statusFilter(wrapper).text()).toBe('Active');
+    expect(paginatorButton('Previous Page').disabled).toBe(matches);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
 
-    form = await openAddPatient();
-    await fillPatientForm(form);
-    fillInput('firstName', 'Nora');
-    fillInput('lastName', 'Patient');
-    button('Save', form).click();
-    await flushPromises();
-
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(search.element.value).toBe('patient');
-    expect(visibleNames().slice(0, 2)).toEqual(['Nora Patient', 'Patient 1']);
-    expect(paginatorButton('Previous Page').disabled).toBe(true);
-    await search.setValue('');
-    expect(visibleNames().slice(0, 3)).toEqual(['Nora Patient', 'Mira Vale', 'Patient 1']);
+    if (matches) {
+      expect(visibleNames().slice(0, 2)).toEqual(['Nora Patient', 'Patient 1']);
+    } else {
+      expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
+      if (status === 'Inquiry') {
+        await selectStatusFilter(wrapper, 'Inquiry');
+        expect(visibleNames()).toEqual(['Nora Patient']);
+      } else {
+        await search.setValue('');
+        expect(visibleNames().slice(0, 2)).toEqual(['Mira Vale', 'Patient 1']);
+      }
+    }
     expect(listPatients).toHaveBeenCalledTimes(1);
   } finally {
     wrapper.unmount();
   }
 });
 
-it('preserves search and page through View, Cancel, and failed saves, and keeps a matching edit in place', async () => {
+it('preserves both criteria and page through View, Cancel, and failed saves, and keeps a matching edit in place', async () => {
   const rowSummaries = patientSummaries(12);
   rowSummaries[10].fullName = 'Mira Vale';
   rowSummaries[11].fullName = 'Mira Vale';
   const patient = { ...fields, id: 'patient-12', status: 'Active' } as const;
-  const updated = { ...patient, firstName: 'Lina', status: 'Churned' } as const;
+  const updated = { ...patient, firstName: 'Lina' };
   vi.mocked(listPatients).mockResolvedValue([
     { id: 'eli-stone', fullName: 'Eli Stone', status: 'Active' },
     ...rowSummaries,
@@ -828,6 +926,7 @@ it('preserves search and page through View, Cancel, and failed saves, and keeps 
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('a');
+    await selectStatusFilter(wrapper, 'Active');
     paginatorButton('Last Page').click();
     await flushPromises();
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
@@ -835,41 +934,43 @@ it('preserves search and page through View, Cancel, and failed saves, and keeps 
     await flushPromises();
     const form = patientDialog();
     fillInput('firstName', 'Lina');
-    await selectStatus(form, 'Churned');
     button('Save', form).click();
     await flushPromises();
 
     expect(form.textContent).toContain('Could not save patient.');
     expect(inputField('firstName').value).toBe('Lina');
-    expect(form.querySelector('[role="combobox"]')?.textContent).toContain('Churned');
+    expect(form.querySelector('[role="combobox"]')?.textContent).toBe('Active');
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
     expect(paginatorButton('Previous Page').disabled).toBe(false);
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
 
     button('Save', form).click();
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Active']]);
     expect(paginatorButton('Previous Page').disabled).toBe(false);
-    expect(updatePatient).toHaveBeenLastCalledWith('patient-12', { ...fields, firstName: 'Lina', status: 'Churned' });
+    expect(updatePatient).toHaveBeenLastCalledWith('patient-12', { ...fields, firstName: 'Lina', status: 'Active' });
 
     button('View', wrapper.findAll('tbody tr')[1].element).click();
     await flushPromises();
-    expect(patientDialog().textContent).toContain('Churned');
+    expect(patientDialog().textContent).toContain('Active');
     button('Close', patientDialog()).click();
     await flushPromises();
-    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Active']]);
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
     button('Edit', wrapper.findAll('tbody tr')[1].element).click();
     await flushPromises();
     expect(inputField('firstName').value).toBe('Lina');
-    expect(patientDialog().querySelector('[role="combobox"]')?.textContent).toContain('Churned');
+    expect(patientDialog().querySelector('[role="combobox"]')?.textContent).toBe('Active');
     button('Cancel', patientDialog()).click();
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Active']]);
     expect(paginatorButton('Previous Page').disabled).toBe(false);
     expect(search.element.value).toBe('a');
+    expect(statusFilter(wrapper).text()).toBe('Active');
     expect(updatePatient).toHaveBeenCalledTimes(2);
     expect(getPatient).toHaveBeenCalledTimes(3);
     expect(vi.mocked(getPatient).mock.calls.map(([id]) => id))
@@ -880,46 +981,74 @@ it('preserves search and page through View, Cancel, and failed saves, and keeps 
   }
 });
 
-it('keeps a valid later search page after an edit and moves to the last valid page when needed', async () => {
-  const first = { ...fields, id: 'patient-21', firstName: 'Patient', lastName: '21' };
-  const second = { ...fields, id: 'patient-22', firstName: 'Patient', lastName: '22' };
+it('keeps a valid later page after a name edit and moves back when the last Active row becomes Churned', async () => {
+  const first = { ...fields, id: 'patient-21', firstName: 'Patient', lastName: '21', status: 'Active' } as const;
+  const second = { ...first, id: 'patient-22', lastName: '22' };
+  const churned = { ...second, status: 'Churned' } as const;
   vi.mocked(listPatients).mockResolvedValue(patientSummaries(22));
-  vi.mocked(getPatient).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+  vi.mocked(getPatient).mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValue(churned);
   vi.mocked(updatePatient)
     .mockResolvedValueOnce({ ...first, firstName: 'Mira' })
-    .mockResolvedValueOnce({ ...second, firstName: 'Mira' });
+    .mockResolvedValueOnce(churned);
   const wrapper = mountApp();
-
-  async function renameFirstVisiblePatient() {
-    button('Edit', wrapper.get('tbody tr').element).click();
-    await flushPromises();
-    fillInput('firstName', 'Mira');
-    button('Save', patientDialog()).click();
-    await flushPromises();
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-  }
 
   try {
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('patient');
+    await selectStatusFilter(wrapper, 'Active');
     paginatorButton('Last Page').click();
     await flushPromises();
     expect(visibleNames()).toEqual(['Patient 21', 'Patient 22']);
 
-    await renameFirstVisiblePatient();
+    button('Edit', wrapper.get('tbody tr').element).click();
+    await flushPromises();
+    fillInput('firstName', 'Mira');
+    button('Save', patientDialog()).click();
+    await flushPromises();
     expect(visibleNames()).toEqual(['Patient 22']);
     expect(paginatorButton('Page 3').getAttribute('aria-current')).toBe('page');
 
-    await renameFirstVisiblePatient();
+    button('Edit').click();
+    await flushPromises();
+    await selectStatus(patientDialog(), 'Churned');
+    button('Save', patientDialog()).click();
+    await flushPromises();
+    expect(updatePatient).toHaveBeenLastCalledWith('patient-22', {
+      ...fields, firstName: 'Patient', lastName: '22', status: 'Churned',
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(visibleNames()).toHaveLength(10);
     expect(visibleNames()[0]).toBe('Patient 11');
     expect(paginatorButton('Page 2').getAttribute('aria-current')).toBe('page');
     expect(paginatorButton('Next Page').disabled).toBe(true);
     expect(search.element.value).toBe('patient');
+    expect(statusFilter(wrapper).text()).toBe('Active');
 
-    await search.setValue('Mira');
-    expect(visibleNames()).toEqual(['Mira 21', 'Mira 22']);
+    for (const status of ['Churned', 'All statuses'] as const) {
+      await selectStatusFilter(wrapper, status);
+      if (status === 'All statuses') {
+        paginatorButton('Last Page').click();
+        await flushPromises();
+      }
+      expect(visibleNames()).toContain('Patient 22');
+      const row = wrapper.findAll('tbody tr').find((entry) => entry.get('td').text() === 'Patient 22');
+      if (!row) throw new Error('Could not find Patient 22');
+      button('View', row.element).click();
+      await flushPromises();
+      expect(getPatient).toHaveBeenLastCalledWith('patient-22', expect.any(AbortSignal));
+      expect(patientDialog().textContent).toContain('Churned');
+      button('Close', patientDialog()).click();
+      await flushPromises();
+      button('Edit', row.element).click();
+      await flushPromises();
+      expect(getPatient).toHaveBeenLastCalledWith('patient-22', expect.any(AbortSignal));
+      expect(patientDialog().querySelector('[role="combobox"]')?.textContent).toBe('Churned');
+      button('Cancel', patientDialog()).click();
+      await flushPromises();
+      expect(search.element.value).toBe('patient');
+      expect(statusFilter(wrapper).text()).toBe(status);
+    }
     expect(listPatients).toHaveBeenCalledTimes(1);
   } finally {
     wrapper.unmount();
@@ -940,6 +1069,7 @@ it('shows the search empty state when an edit removes the only match', async () 
     await flushPromises();
     const search = nameSearchInput(wrapper);
     await search.setValue('chen');
+    await selectStatusFilter(wrapper, 'Inquiry');
     expect(visibleNames()).toEqual(['Lina Chen']);
     button('Edit').click();
     await flushPromises();
@@ -949,6 +1079,7 @@ it('shows the search empty state when an edit removes the only match', async () 
 
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(search.element.value).toBe('chen');
+    expect(statusFilter(wrapper).text()).toBe('Inquiry');
     expect(wrapper.get('tbody').text()).toBe('No patients match your search or filters.');
     expect(paginatorButton('Previous Page').disabled).toBe(true);
     expect(paginatorButton('Next Page').disabled).toBe(true);
