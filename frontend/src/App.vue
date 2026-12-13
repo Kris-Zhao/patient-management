@@ -118,7 +118,7 @@ function replaceEditedPatient(patient: Patient) {
   <main class="patient-page">
     <h1 class="page-heading">Patients</h1>
 
-    <Message v-if="isPublicDemo" severity="warn" :closable="false">
+    <Message v-if="isPublicDemo" class="public-demo-notice" severity="warn" :closable="false">
       Public demo. Anyone can view and edit these shared records. Enter fictional information only.
     </Message>
 

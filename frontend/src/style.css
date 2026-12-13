@@ -41,6 +41,10 @@ body {
   letter-spacing: -0.04em;
 }
 
+.public-demo-notice {
+  margin-block-end: 1.5rem;
+}
+
 .patient-table {
   overflow: hidden;
   border: 1px solid #e1e7ee;
