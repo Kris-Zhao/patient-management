@@ -774,6 +774,62 @@ it('combines Name Search and Status Filter before pagination without sending req
   }
 });
 
+it('uses labeled pagination buttons and page numbers to navigate matching patients', async () => {
+  const matches = patientSummaries(22);
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: 'mira', fullName: 'Mira Patient', status: 'Inquiry' },
+    { id: 'lina', fullName: 'Lina Vale', status: 'Active' },
+    ...matches,
+  ]);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    await nameSearchInput(wrapper).setValue('patient');
+    await selectStatusFilter(wrapper, 'Active');
+
+    const first = paginatorButton('First Page');
+    const previous = paginatorButton('Previous Page');
+    const next = paginatorButton('Next Page');
+    const last = paginatorButton('Last Page');
+    expect([first, previous, next, last].map((control) => control.textContent?.trim()))
+      .toEqual(['First', 'Previous', 'Next', 'Last']);
+    expect([first.disabled, previous.disabled, next.disabled, last.disabled]).toEqual([true, true, false, false]);
+    expect(visibleNames()).toEqual(matches.slice(0, 10).map((patient) => patient.fullName));
+    expect(wrapper.get('nav').find('select, [role="combobox"]').exists()).toBe(false);
+
+    next.click();
+    await flushPromises();
+    expect([first.disabled, previous.disabled, next.disabled, last.disabled]).toEqual([false, false, false, false]);
+    expect(paginatorButton('Page 2').getAttribute('aria-current')).toBe('page');
+    expect(visibleNames()).toEqual(matches.slice(10, 20).map((patient) => patient.fullName));
+
+    last.click();
+    await flushPromises();
+    expect([first.disabled, previous.disabled, next.disabled, last.disabled]).toEqual([false, false, true, true]);
+    expect(paginatorButton('Page 3').getAttribute('aria-current')).toBe('page');
+    expect(visibleNames()).toEqual(['Patient 21', 'Patient 22']);
+
+    previous.click();
+    await flushPromises();
+    expect(paginatorButton('Page 2').getAttribute('aria-current')).toBe('page');
+    expect(visibleNames()).toEqual(matches.slice(10, 20).map((patient) => patient.fullName));
+
+    first.click();
+    await flushPromises();
+    expect(paginatorButton('Page 1').getAttribute('aria-current')).toBe('page');
+    expect(visibleNames()).toEqual(matches.slice(0, 10).map((patient) => patient.fullName));
+
+    paginatorButton('Page 3').click();
+    await flushPromises();
+    expect(paginatorButton('Page 3').getAttribute('aria-current')).toBe('page');
+    expect(visibleNames()).toEqual(['Patient 21', 'Patient 22']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it('uses the default paginator boundaries for an empty list', async () => {
   vi.mocked(listPatients).mockResolvedValue([]);
   const wrapper = mountApp();

@@ -55,6 +55,18 @@ body {
   overflow-wrap: anywhere;
 }
 
+.patient-table .p-paginator-first,
+.patient-table .p-paginator-prev,
+.patient-table .p-paginator-next,
+.patient-table .p-paginator-last {
+  padding-inline: 0.5rem;
+}
+
+.patient-table .p-paginator-pages {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
 .row-actions {
   display: flex;
   flex-wrap: wrap;

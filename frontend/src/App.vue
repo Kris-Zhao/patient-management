@@ -165,6 +165,10 @@ function replaceEditedPatient(patient: Patient) {
       class="patient-table"
       :table-props="{ 'aria-label': 'Patients' }"
     >
+      <template #paginatorfirstpagelinkicon>First</template>
+      <template #paginatorprevpagelinkicon>Previous</template>
+      <template #paginatornextpagelinkicon>Next</template>
+      <template #paginatorlastpagelinkicon>Last</template>
       <template #empty>
         <span v-if="patients.length > 0">No patients match your search or filters.</span>
         <span v-else-if="loading">Loading patients…</span>
