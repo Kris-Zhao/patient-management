@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import Button from 'primevue/button';
 import Column from 'primevue/column';
 import DataTable from 'primevue/datatable';
+import InputText from 'primevue/inputtext';
 import Message from 'primevue/message';
 import Tag from 'primevue/tag';
 import { summarizePatient, type Patient, type PatientStatus, type PatientSummary } from '../../shared/patient';
@@ -12,10 +13,37 @@ import { listPatients } from './patientApi';
 
 const isPublicDemo = import.meta.env.VITE_PUBLIC_DEMO === 'true';
 const patients = ref<PatientSummary[]>([]);
+const nameSearch = ref('');
 const loading = ref(true);
 const listError = ref<'initial' | 'refresh' | null>(null);
 const firstRow = ref(0);
+const pageSize = 10;
 const dialog = ref<{ mode: 'create' } | { mode: 'view' | 'edit'; id: string } | null>(null);
+
+const nameQuery = computed(() => nameSearch.value.trim().toLowerCase());
+const matchingPatients = computed(() => patients.value.filter(matchesNameSearch));
+
+function matchesNameSearch(patient: PatientSummary) {
+  const fullName = patient.fullName.toLowerCase();
+  const query = nameQuery.value;
+  if (fullName.includes(query)) return true;
+
+  // Allow adjacent name prefixes so "lin ch" also finds "Lina Chen".
+  const queryParts = query.split(' ');
+  if (queryParts.length === 1 || queryParts.includes('')) return false;
+
+  const nameParts = fullName.split(' ');
+  return nameParts.some((_, startIndex) =>
+    queryParts.every((queryPart, offset) => {
+      const namePart = nameParts[startIndex + offset];
+      return namePart !== undefined && namePart.startsWith(queryPart);
+    }),
+  );
+}
+
+watch(nameSearch, () => {
+  firstRow.value = 0;
+});
 
 const statusSeverity: Record<PatientStatus, string> = {
   Inquiry: 'info',
@@ -30,7 +58,7 @@ async function loadPatients(reason: 'initial' | 'refresh') {
   loading.value = true;
   try {
     patients.value = await listPatients();
-    if (patients.value.length === 0) firstRow.value = 0;
+    keepPageInRange();
     listError.value = null;
   } catch {
     listError.value = reason;
@@ -41,20 +69,31 @@ async function loadPatients(reason: 'initial' | 'refresh') {
 
 onMounted(() => loadPatients('initial'));
 
+function keepPageInRange() {
+  const lastPage = Math.max(0, Math.ceil(matchingPatients.value.length / pageSize) - 1);
+  firstRow.value = Math.min(firstRow.value, lastPage * pageSize);
+}
+
 function closeForm(unconfirmedCreate: boolean) {
   dialog.value = null;
   if (unconfirmedCreate) void loadPatients('refresh');
 }
 
 function addCreatedPatient(patient: Patient) {
-  patients.value = [summarizePatient(patient), ...patients.value.filter((entry) => entry.id !== patient.id)];
-  firstRow.value = 0;
+  const summary = summarizePatient(patient);
+  patients.value = [summary, ...patients.value.filter((entry) => entry.id !== summary.id)];
+  if (matchesNameSearch(summary)) {
+    firstRow.value = 0;
+  } else {
+    keepPageInRange();
+  }
   dialog.value = null;
 }
 
 function replaceEditedPatient(patient: Patient) {
   const summary = summarizePatient(patient);
   patients.value = patients.value.map((entry) => entry.id === summary.id ? summary : entry);
+  keepPageInRange();
   dialog.value = null;
 }
 </script>
@@ -85,18 +124,24 @@ function replaceEditedPatient(patient: Patient) {
       <Button label="Retry Refresh" severity="warn" size="small" text :disabled="loading" @click="loadPatients('refresh')" />
     </Message>
 
+    <div class="form-field patient-search">
+      <label for="nameSearch">Name Search</label>
+      <InputText id="nameSearch" v-model="nameSearch" type="search" fluid />
+    </div>
+
     <DataTable
       v-model:first="firstRow"
-      :value="patients"
+      :value="matchingPatients"
       :loading="loading && patients.length === 0"
       paginator
-      :rows="10"
+      :rows="pageSize"
       data-key="id"
       class="patient-table"
       :table-props="{ 'aria-label': 'Patients' }"
     >
       <template #empty>
-        <span v-if="loading">Loading patients…</span>
+        <span v-if="patients.length > 0">No patients match your search or filters.</span>
+        <span v-else-if="loading">Loading patients…</span>
         <span v-else-if="listError">Patient list unavailable.</span>
         <span v-else>No patients yet.</span>
       </template>

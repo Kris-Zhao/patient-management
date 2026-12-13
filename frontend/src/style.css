@@ -97,6 +97,11 @@ h1 {
   gap: 0.35rem;
 }
 
+.patient-search {
+  max-width: 20rem;
+  margin-bottom: 1rem;
+}
+
 .form-field label,
 .patient-details dt {
   font-weight: 600;

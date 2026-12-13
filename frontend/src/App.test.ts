@@ -30,6 +30,10 @@ function mountApp(stubTransitions = true) {
   });
 }
 
+function nameSearchInput(wrapper: ReturnType<typeof mountApp>) {
+  return wrapper.get<HTMLInputElement>('input[type="search"]');
+}
+
 function button(label: string, scope: ParentNode = document) {
   const match = [...scope.querySelectorAll('button')].find((element) => element.textContent?.trim() === label);
   if (!match) throw new Error(`Could not find button "${label}"`);
@@ -91,6 +95,11 @@ function patientSummaries(count: number) {
     fullName: `Patient ${index + 1}`,
     status: 'Active' as const,
   }));
+}
+
+function visibleNames() {
+  return [...document.querySelectorAll('tbody tr td:first-child')]
+    .map((cell) => cell.textContent?.trim());
 }
 
 function pendingResponse<T>() {
@@ -301,13 +310,18 @@ it.each([
   const uuid = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(operationId);
   const summaries = patientSummaries(11);
   if (alreadyListed) summaries[10].id = operationId;
-  vi.mocked(listPatients).mockResolvedValue(summaries);
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: 'eli-stone', fullName: 'Eli Stone', status: 'Active' },
+    ...summaries,
+  ]);
   const retry = pendingResponse<Patient>();
   vi.mocked(createPatient).mockRejectedValueOnce(failure).mockReturnValueOnce(retry.promise);
   const wrapper = mountApp();
 
   try {
     await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('a');
     paginatorButton('Next Page').click();
     const dialog = await openAddPatient();
     await fillPatientForm(dialog);
@@ -339,6 +353,7 @@ it.each([
     retry.resolve({ id: operationId, ...fields, firstName: 'Lina' });
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(search.element.value).toBe('a');
     expect(wrapper.get('tbody td').text()).toBe('Lina Vale');
     expect(paginatorButton('Previous Page').disabled).toBe(true);
     paginatorButton('Next Page').click();
@@ -360,11 +375,17 @@ it.each([
   }
 });
 
-it('refreshes once on Cancel and allows a manual retry when the patient list may be out of date', async () => {
+it.each([
+  { retainedRows: 12, expectedFirstRow: 'Patient 10', previousDisabled: false },
+  { retainedRows: 9, expectedFirstRow: 'Mira Vale', previousDisabled: true },
+])('refreshes once on Cancel and retries with $retainedRows previous matches', async ({
+  retainedRows, expectedFirstRow, previousDisabled,
+}) => {
   const summaries = patientSummaries(12);
+  const nonmatching = { id: 'eli-stone', fullName: 'Eli Stone', status: 'Active' } as const;
   const refresh = pendingResponse<PatientSummary[]>();
   const retryRefresh = pendingResponse<PatientSummary[]>();
-  vi.mocked(listPatients).mockResolvedValueOnce(summaries)
+  vi.mocked(listPatients).mockResolvedValueOnce([nonmatching, ...summaries])
     .mockReturnValueOnce(refresh.promise)
     .mockReturnValueOnce(retryRefresh.promise);
   vi.mocked(getPatient).mockResolvedValue({ id: 'patient-11', ...fields });
@@ -373,6 +394,8 @@ it('refreshes once on Cancel and allows a manual retry when the patient list may
 
   try {
     await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('a');
     paginatorButton('Next Page').click();
     const dialog = await openAddPatient();
     await fillPatientForm(dialog);
@@ -406,7 +429,9 @@ it('refreshes once on Cancel and allows a manual retry when the patient list may
     refresh.reject(new Error('List unavailable'));
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('may be out of date');
-    expect(wrapper.get('tbody td').text()).toBe('Patient 11');
+    expect(search.element.value).toBe('a');
+    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
     expect(paginatorButton('Next Page').disabled).toBe(true);
     expect(button('Add Patient').disabled).toBe(false);
     expect(button('Edit').disabled).toBe(false);
@@ -419,10 +444,12 @@ it('refreshes once on Cancel and allows a manual retry when the patient list may
     expect(button('Add Patient').disabled).toBe(true);
     expect(button('Edit').disabled).toBe(true);
     const savedSummary = { id: 'saved-patient', fullName: 'Mira Vale', status: 'Inquiry' } as const;
-    retryRefresh.resolve([savedSummary, ...summaries]);
+    retryRefresh.resolve([nonmatching, savedSummary, ...summaries.slice(0, retainedRows)]);
     await flushPromises();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
-    expect(wrapper.get('tbody td').text()).toBe('Patient 10');
+    expect(search.element.value).toBe('a');
+    expect(wrapper.get('tbody td').text()).toBe(expectedFirstRow);
+    expect(paginatorButton('Previous Page').disabled).toBe(previousDisabled);
     expect(button('Add Patient').disabled).toBe(false);
     expect(button('Edit').disabled).toBe(false);
     paginatorButton('First Page').click();
@@ -520,6 +547,7 @@ it('fetches full details by ID each time View is opened for same-name patients',
 
   try {
     await flushPromises();
+    await nameSearchInput(wrapper).setValue('mira');
     const firstDetails = await viewRow(0);
     expect([...firstDetails.querySelectorAll('dd')].map((field) => field.textContent)).toEqual([
       'Mira', 'Not provided', 'Vale', '1993-04-17', 'Inquiry', '10 Fiction Lane',
@@ -604,6 +632,56 @@ it('keeps the edit form unavailable when the details request fails', async () =>
   }
 });
 
+it('searches the complete list by Full Name before pagination without fetching again', async () => {
+  vi.mocked(listPatients).mockResolvedValue([
+    ...patientSummaries(10),
+    { id: 'lina-chen', fullName: 'Lina Chen', status: 'Churned' },
+    { id: 'lin-chao', fullName: 'Lin Chao', status: 'Active' },
+    { id: 'lina-mae-chen', fullName: 'Lina Mae Chen', status: 'Inquiry' },
+  ]);
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    const label = wrapper.get<HTMLLabelElement>('label');
+    expect(label.text()).toBe('Name Search');
+    const search = nameSearchInput(wrapper);
+    expect(label.element.control).toBe(search.element);
+    expect(search.element.value).toBe('');
+    expect(visibleNames()).toHaveLength(10);
+    paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Lina Chen', 'Lin Chao', 'Lina Mae Chen']);
+
+    await search.setValue('  LIN ch  ');
+    expect(visibleNames()).toEqual(['Lina Chen', 'Lin Chao']);
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+
+    await search.setValue('INA CH');
+    expect(visibleNames()).toEqual(['Lina Chen']);
+
+    await search.setValue('chen lina');
+    expect(wrapper.get('tbody').text()).toBe('No patients match your search or filters.');
+    expect(search.element.value).toBe('chen lina');
+
+    await search.setValue('   ');
+    expect(visibleNames()).toHaveLength(10);
+    expect(visibleNames()[0]).toBe('Patient 1');
+    paginatorButton('Next Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Lina Chen', 'Lin Chao', 'Lina Mae Chen']);
+
+    await search.setValue('');
+    expect(visibleNames()).toHaveLength(10);
+    expect(visibleNames()[0]).toBe('Patient 1');
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+    expect(getPatient).not.toHaveBeenCalled();
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it('uses the default paginator boundaries for an empty list', async () => {
   vi.mocked(listPatients).mockResolvedValue([]);
   const wrapper = mountApp();
@@ -611,6 +689,8 @@ it('uses the default paginator boundaries for an empty list', async () => {
   try {
     expect(button('Add Patient').disabled).toBe(true);
     await flushPromises();
+    expect(wrapper.get('tbody').text()).toBe('No patients yet.');
+    await nameSearchInput(wrapper).setValue('lina');
     expect(wrapper.get('tbody').text()).toBe('No patients yet.');
     expect(button('Add Patient').disabled).toBe(false);
     for (const label of ['First Page', 'Previous Page', 'Next Page', 'Last Page']) {
@@ -678,13 +758,59 @@ it('adds an eleventh record to the paginator and returns to page one after creat
   }
 });
 
-it('preserves the later page on failed edits and replaces only the matching row after a confirmed edit to Churned', async () => {
+it('keeps the search page for a nonmatching create and prepends a matching create on page one', async () => {
+  vi.mocked(listPatients).mockResolvedValue(patientSummaries(12));
+  vi.mocked(createPatient)
+    .mockResolvedValueOnce({ id: 'new-mira', ...fields })
+    .mockResolvedValueOnce({ id: 'new-nora', ...fields, firstName: 'Nora', lastName: 'Patient' });
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('patient');
+    paginatorButton('Next Page').click();
+
+    let form = await openAddPatient();
+    await fillPatientForm(form);
+    button('Save', form).click();
+    await flushPromises();
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(search.element.value).toBe('patient');
+    expect(visibleNames()).toEqual(['Patient 11', 'Patient 12']);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+
+    form = await openAddPatient();
+    await fillPatientForm(form);
+    fillInput('firstName', 'Nora');
+    fillInput('lastName', 'Patient');
+    button('Save', form).click();
+    await flushPromises();
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(search.element.value).toBe('patient');
+    expect(visibleNames().slice(0, 2)).toEqual(['Nora Patient', 'Patient 1']);
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    await search.setValue('');
+    expect(visibleNames().slice(0, 3)).toEqual(['Nora Patient', 'Mira Vale', 'Patient 1']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('preserves search and page through View, Cancel, and failed saves, and keeps a matching edit in place', async () => {
   const rowSummaries = patientSummaries(12);
   rowSummaries[10].fullName = 'Mira Vale';
   rowSummaries[11].fullName = 'Mira Vale';
   const patient = { ...fields, id: 'patient-12', status: 'Active' } as const;
   const updated = { ...patient, firstName: 'Lina', status: 'Churned' } as const;
-  vi.mocked(listPatients).mockResolvedValue(rowSummaries);
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: 'eli-stone', fullName: 'Eli Stone', status: 'Active' },
+    ...rowSummaries,
+  ]);
   vi.mocked(getPatient).mockResolvedValueOnce(patient).mockResolvedValue(updated);
   vi.mocked(updatePatient)
     .mockRejectedValueOnce(new PatientApiError('Could not save patient.', 500))
@@ -700,6 +826,8 @@ it('preserves the later page on failed edits and replaces only the matching row 
 
   try {
     await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('a');
     paginatorButton('Last Page').click();
     await flushPromises();
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
@@ -715,13 +843,14 @@ it('preserves the later page on failed edits and replaces only the matching row 
     expect(inputField('firstName').value).toBe('Lina');
     expect(form.querySelector('[role="combobox"]')?.textContent).toContain('Churned');
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Mira Vale', 'Active']]);
-    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
+    expect(search.element.value).toBe('a');
 
     button('Save', form).click();
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
-    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
     expect(updatePatient).toHaveBeenLastCalledWith('patient-12', { ...fields, firstName: 'Lina', status: 'Churned' });
 
     button('View', wrapper.findAll('tbody tr')[1].element).click();
@@ -729,6 +858,8 @@ it('preserves the later page on failed edits and replaces only the matching row 
     expect(patientDialog().textContent).toContain('Churned');
     button('Close', patientDialog()).click();
     await flushPromises();
+    expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
+    expect(search.element.value).toBe('a');
     button('Edit', wrapper.findAll('tbody tr')[1].element).click();
     await flushPromises();
     expect(inputField('firstName').value).toBe('Lina');
@@ -737,9 +868,90 @@ it('preserves the later page on failed edits and replaces only the matching row 
     await flushPromises();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(visiblePatients()).toEqual([['Mira Vale', 'Active'], ['Lina Vale', 'Churned']]);
-    expect(paginatorButton('Last Page').disabled).toBe(true);
+    expect(paginatorButton('Previous Page').disabled).toBe(false);
+    expect(search.element.value).toBe('a');
     expect(updatePatient).toHaveBeenCalledTimes(2);
     expect(getPatient).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(getPatient).mock.calls.map(([id]) => id))
+      .toEqual(['patient-12', 'patient-12', 'patient-12']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('keeps a valid later search page after an edit and moves to the last valid page when needed', async () => {
+  const first = { ...fields, id: 'patient-21', firstName: 'Patient', lastName: '21' };
+  const second = { ...fields, id: 'patient-22', firstName: 'Patient', lastName: '22' };
+  vi.mocked(listPatients).mockResolvedValue(patientSummaries(22));
+  vi.mocked(getPatient).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+  vi.mocked(updatePatient)
+    .mockResolvedValueOnce({ ...first, firstName: 'Mira' })
+    .mockResolvedValueOnce({ ...second, firstName: 'Mira' });
+  const wrapper = mountApp();
+
+  async function renameFirstVisiblePatient() {
+    button('Edit', wrapper.get('tbody tr').element).click();
+    await flushPromises();
+    fillInput('firstName', 'Mira');
+    button('Save', patientDialog()).click();
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  }
+
+  try {
+    await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('patient');
+    paginatorButton('Last Page').click();
+    await flushPromises();
+    expect(visibleNames()).toEqual(['Patient 21', 'Patient 22']);
+
+    await renameFirstVisiblePatient();
+    expect(visibleNames()).toEqual(['Patient 22']);
+    expect(paginatorButton('Page 3').getAttribute('aria-current')).toBe('page');
+
+    await renameFirstVisiblePatient();
+    expect(visibleNames()).toHaveLength(10);
+    expect(visibleNames()[0]).toBe('Patient 11');
+    expect(paginatorButton('Page 2').getAttribute('aria-current')).toBe('page');
+    expect(paginatorButton('Next Page').disabled).toBe(true);
+    expect(search.element.value).toBe('patient');
+
+    await search.setValue('Mira');
+    expect(visibleNames()).toEqual(['Mira 21', 'Mira 22']);
+    expect(listPatients).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('shows the search empty state when an edit removes the only match', async () => {
+  const patient = { id: 'lina-chen', ...fields, firstName: 'Lina', lastName: 'Chen' };
+  vi.mocked(listPatients).mockResolvedValue([
+    { id: patient.id, fullName: 'Lina Chen', status: patient.status },
+    existingPatient,
+  ]);
+  vi.mocked(getPatient).mockResolvedValue(patient);
+  vi.mocked(updatePatient).mockResolvedValue({ ...patient, lastName: 'Reed' });
+  const wrapper = mountApp();
+
+  try {
+    await flushPromises();
+    const search = nameSearchInput(wrapper);
+    await search.setValue('chen');
+    expect(visibleNames()).toEqual(['Lina Chen']);
+    button('Edit').click();
+    await flushPromises();
+    fillInput('lastName', 'Reed');
+    button('Save', patientDialog()).click();
+    await flushPromises();
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(search.element.value).toBe('chen');
+    expect(wrapper.get('tbody').text()).toBe('No patients match your search or filters.');
+    expect(paginatorButton('Previous Page').disabled).toBe(true);
+    expect(paginatorButton('Next Page').disabled).toBe(true);
     expect(listPatients).toHaveBeenCalledTimes(1);
   } finally {
     wrapper.unmount();
