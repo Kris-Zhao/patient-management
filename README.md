@@ -1,6 +1,6 @@
 # Patient Management
 
-Patient Management is a lightweight web app built for the Finni Health take-home assignment. It lets a care provider create patient records, browse a paginated list, and view or edit individual records.
+Patient Management is a lightweight web app built for the Finni Health take-home assignment. It lets a care provider create, view, and edit patient records and browse a paginated list by name and status.
 
 **Use fictional patient information only. This MVP is not production-ready.**
 
@@ -59,8 +59,9 @@ The backend test command starts an empty emulator on port 8180 with project ID `
 ## Design Decisions
 
 - **Summary list and fresh details.** The list API returns only ID, full name, and status. Each **View** or **Edit** action fetches the complete record by ID. To distinguish patients with identical names, open their details and compare fields such as date of birth or address.
-- **Stable ordering and simple pagination.** Firestore orders records by creation time, newest first, with descending document ID as the tie-breaker. PrimeVue paginates the summaries in the browser at 10 records per page. Loading all summaries in one request keeps pagination simple for the expected small dataset.
-- **Local updates after confirmed saves.** A confirmed create prepends the summary and opens page one. A confirmed edit replaces the matching summary in place and preserves the current page. Both use the save response. Refresh the page to see changes made in another tab or browser.
+- **Client-side search, filtering, and pagination.** Use **Name Search** to find part of a full name as you type. It ignores capitalization and surrounding spaces, and you can enter adjacent name prefixes such as `lin ch` for `Lina Chen`. **Status Filter** defaults to **All statuses** and can narrow the list to **Inquiry**, **Onboarding**, **Active**, or **Churned**. The browser applies both criteria to the summaries from one list request. Changing either criterion returns to page one and keeps the other criterion selected.
+- **Newest-first results.** Firestore orders records by creation time, newest first, with descending document ID as the tie-breaker. PrimeVue keeps that order in the filtered results and shows 10 per page, with page numbers and **First**, **Previous**, **Next**, and **Last** buttons.
+- **Local updates after confirmed saves.** Both criteria stay selected. A confirmed create prepends the summary and opens page one if the record matches. Otherwise, the current results and page stay in place. A confirmed edit updates the summary in place and keeps the current page when available. If it disappears, the list moves to the last available page, or page one if there are no matches. Both updates use the save response. Refresh the page to see changes made in another tab or browser.
 - **Safe retries for unconfirmed creates.** A create uses a UUID as its idempotency key and Firestore document ID. If the save cannot be confirmed, **Retry** sends the original payload with the same UUID, so a replay returns the existing record if the first write succeeded. **Cancel** closes the form and refreshes the list once, since the record may already have been saved. [Creation UUID ADR](docs/adr/0001-use-creation-uuid-as-patient-document-id.md)
 - **Calendar dates.** The API and Firestore store date of birth as a `YYYY-MM-DD` string, which preserves the same birthday across time zones. [Date of birth ADR](docs/adr/0002-store-date-of-birth-as-a-calendar-date.md)
 
@@ -69,7 +70,7 @@ The backend test command starts an empty emulator on port 8180 with project ID `
 - The intended local user is a trusted care provider. The app has no authentication or authorization.
 - Middle name is optional and is saved as an empty string when omitted or blank. First name, last name, date of birth, status, and address are required. Address is a single free-text field.
 - Dates of birth must be valid calendar dates and cannot be in the future. The browser and server each use their local calendar to determine today. Server validation is authoritative.
-- Status can be set to **Inquiry**, **Onboarding**, **Active**, or **Churned**. Churned records remain visible and editable. Patient deletion is outside the MVP scope.
+- Churned records are available for viewing and editing under **All statuses** or **Churned** when they match the name search. Patient deletion is outside the MVP scope.
 - If edits overlap, the last successful write determines all editable fields. The MVP does not synchronize open tabs or detect concurrent edits.
 
 See the [full MVP specification](AGENTS.md) for the REST API contract and acceptance criteria.

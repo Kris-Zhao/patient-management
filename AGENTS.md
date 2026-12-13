@@ -13,7 +13,7 @@ Use fictional patient data only.
 The care provider is the only user role.
 
 - **FR-01 — Create Patient:** Enter patient information, validate it, save it to the database, and provide feedback on the result.
-- **FR-02 — View Patient:** Display a paginated patient list and allow the care provider to view all fields of an individual patient.
+- **FR-02 — View Patient:** Browse the paginated patient list, narrow it by full name and status, and view all fields of an individual patient.
 - **FR-03 — Edit Patient:** Load an existing patient's information, allow changes to all patient fields, validate the changes, and persist them.
 
 ### Patient Data
@@ -43,33 +43,29 @@ Each patient has a unique, immutable Firestore document ID, exposed as `id` in A
 - Care providers can update a patient's status to `Inquiry`, `Onboarding`, `Active`, or `Churned`.
 - `Churned` indicates that a patient is no longer receiving services.
 - Patient records must be retained when their status is changed to `Churned`.
-- Churned patients remain visible in the patient list and can still be viewed and edited.
+- Churned patients remain available for viewing and editing under All statuses or Churned when they match the name search.
 - `Churned` must not be treated as logical deletion.
 - Hard deletion and soft deletion are outside the scope of this MVP.
 - No status transition restrictions are enforced unless explicitly required.
 
-### Patient List Pagination
+### Patient List Search, Filtering, and Pagination
 
-- Implement client-side pagination using PrimeVue DataTable's built-in pagination functionality.
-- Maintain the current pagination position using Vue reactive state.
-- Use a fixed page size of 10 patients. Do not provide a page size selector.
-- Use the default PrimeVue paginator layout and navigation controls. Do not customize page labels, navigation buttons, or empty-list pagination text.
-- Use the built-in behavior for empty lists and navigation boundaries.
-- Include patients of all statuses, including `Churned`.
-- Fetch all patient summaries through the existing list API; do not introduce server-side pagination, cursor parameters, or additional endpoints.
-- Keep the paginator synchronized with the patient list after creating or editing a patient.
+- Start with an empty Name Search and All statuses. Apply both criteria to the complete list of summaries in the browser, preserving newest-first order. Fetch the summaries through the existing list API.
+- Match against `fullName` as the user types. Ignore capitalization and trim leading and trailing whitespace. An empty or whitespace-only query matches every name. Accept contiguous substrings and space-separated prefixes of adjacent name parts in their original order. For example, `  LIN ch  ` and `INA CH` match `Lina Chen`.
+- Offer All statuses, Inquiry, Onboarding, Active, and Churned as single-select options. A specific status requires an exact match. Changing or clearing either criterion keeps the other and returns to page one.
+- Keep the search text, selected status, and first-row offset in local Vue refs. Pass the computed matching list to the built-in PrimeVue DataTable paginator. Use a fixed page size of 10 with the built-in page numbers and navigation boundaries. Show First, Previous, Next, and Last as visible text on the built-in buttons while retaining their accessible names.
+- After an edit or successful list refresh, keep the current page if it is still valid. Move to the last available page if the current page disappears, or page one when there are zero matches.
 
 ### Patient List Ordering and State Updates
 
 - Display patients in reverse chronological order of creation (newest first).
-- After a confirmed create (201 or 200), convert the returned patient into a summary, prepend it to the local list once by ID, navigate to the first page, and close the dialog.
-- After a successful edit operation, replace the existing summary by its unique ID without changing its position, preserve the current page, and close the dialog.
+- After a confirmed create (201 or 200), convert the returned patient to a summary, prepend it once by ID to the complete local list, and close the dialog. Keep both criteria. Go to page one when the new summary matches both criteria. Otherwise, keep the current page if it is still valid and apply the page rule above if needed.
+- After a confirmed edit, replace the summary in place by ID in the complete local list and close the dialog. Keep both criteria, recompute matches, and apply the page rule above.
 - Maintain patient summaries in Vue reactive state using `ref()`.
 - Update the reactive patient list with a new array after a successful create or edit operation so the DataTable and paginator reflect the changes.
 - Do not refetch the entire patient list after a successful create or edit operation.
-- Update the list from a save only after the backend confirms it. On failure, keep the dialog open, preserve entered values, and leave the list and page unchanged. Cancel leaves the list and page unchanged except when canceling an unconfirmed create.
-- After canceling an unconfirmed create, immediately attempt one refresh through the existing patient list request. If it fails, keep the current list and page, tell the user that the list may be out of date, and offer a Retry Refresh action that repeats the same request. Use one request per attempt, with no automatic retries, polling, or network status listeners.
-- View does not change the list or pagination state. Continue fetching fresh details on every View or Edit action.
+- Update the list from a save only after the backend confirms it. On failure, keep the dialog open and preserve the entered values. Failed saves, View, and ordinary Cancel preserve the list, search text, status selection, and page. Continue fetching fresh details on every View or Edit action.
+- After canceling an unconfirmed create, immediately attempt one refresh through the existing patient list request. Keep both criteria. On success, replace the complete list, apply the page rule above, and clear any stale-list warning. On failure, keep the current results and page, tell the user that the list may be out of date, and offer a Retry Refresh action that repeats the same request. Use one request per attempt, with no automatic retries, polling, or network status listeners.
 - Do not implement optimistic updates or real-time synchronization.
 
 ## 3. Technology Stack
@@ -135,7 +131,7 @@ Firestore Emulator (development and tests) or Cloud Firestore (public demo)
 | GET | `/api/patients/:id` | View patient details | 200 |
 | PUT | `/api/patients/:id` | Update patient information | 200 |
 
-- `GET /api/patients` returns all patient summaries for client-side pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, then by document ID descending for equal timestamps. Exclude `createdAt` from API responses.
+- `GET /api/patients` returns all patient summaries for client-side search, filtering, and pagination. Each summary contains only `id`, `fullName`, and `status`. Query Firestore by `createdAt` descending, then by document ID descending for equal timestamps. Exclude `createdAt` from API responses.
 - Use consistent full-name formatting on both the frontend and backend. Trim name fields, omit blank middle names, and join the remaining name parts with a single space. Do not persist a redundant full-name field.
 - `GET /api/patients/:id` returns the complete patient record, including `id` and all patient fields. Fetch this endpoint each time View or Edit is selected; do not use the list summary as the detail record.
 - Return JSON responses. Error responses use `{ message: string, fieldErrors?: Record<string, string> }`. For a 400 response with validation errors tied to known editable fields, use `fieldErrors` to map each field name to its inline message. For malformed JSON, unknown fields, missing or invalid idempotency keys, 404 responses, and 500 responses, return `message` only. In the form, display field errors next to their inputs and show `message` as a general error when `fieldErrors` is absent.
@@ -162,6 +158,8 @@ Firestore Emulator (development and tests) or Cloud Firestore (public demo)
 - Use PrimeVue DataTable with exactly three columns: Full Name, Status, and Actions.
 - Display the combined full name and a PrimeVue Tag with a meaningful status label. Do not display date of birth, address, or internal patient ID in the table.
 - Provide separate View and Edit buttons for each row and an Add Patient button above the table.
+- Place a labeled PrimeVue Name Search input and Status Filter select above the table. Keep both controls keyboard accessible and available when there are no matches.
+- Show `No patients match your search or filters.` when the loaded list has records but the criteria match none. Show `No patients yet.` when the loaded list is empty. Keep loading and error feedback distinct from these empty states.
 - Identify records by their unique patient ID, never by name. Identical names are possible; the care provider can inspect full details to distinguish them.
 - While a patient list request is pending, disable Add Patient and Edit so a list response cannot overwrite a confirmed local save. Keep View and pagination available for records already loaded. Restore Add Patient and Edit when the request succeeds or fails.
 
@@ -241,16 +239,15 @@ Prioritize focused tests over broad coverage targets. Verify that:
 - Edit fetches the full record and opens a prefilled form. Create opens the shared form with empty fields. Cancel before submission sends no write request.
 - View and Edit target the correct unique ID even when multiple patients have identical names.
 - The list API returns patients newest first, including after a browser refresh, and breaks timestamp ties by descending document ID. All records have a server-generated `createdAt` that remains unchanged on edit.
-- Successful creates prepend the new summary, navigate to page one, and update the paginator (including when creating an eleventh record).
-- Successful edits replace the matching summary by ID without moving it or changing the current page.
+- Confirmed creates prepend the summary once by ID and update the paginator, including when creating an eleventh record. With both criteria active on a later page, verify that a matching create returns to page one and that a create outside either criterion preserves the visible results and page.
+- Confirmed edits replace the summary in place by ID. Verify a matching edit keeps the current page and that changing a name or status can remove the row from the results. Cover a page that stays valid, a last page that disappears, and zero remaining matches.
 - Successful saves close the dialog without another list GET request. Failed saves preserve form values, list contents, and page position, and provide error feedback. An ordinary Cancel leaves local state unchanged.
 - In component tests, cover both a network failure and a 500 create response. Verify the form stays visible and read-only with Retry and Cancel actions and that the list and page are preserved. Retry and verify the same UUID and original request body are sent. On a 200 replay response, verify the dialog closes and the returned patient appears once in the list, without a list refetch. Verify a new creation operation uses a different UUID.
 - Verify 400 field errors appear next to the relevant inputs, and message-only errors appear as general feedback. For create validation failures, verify editing resumes and the corrected submission sends a new UUID. Simulate an unexpected 409 to verify the conflict message.
-- When canceling an unconfirmed create, verify the user sees that the record may already have been saved, the dialog closes without a write request, and one immediate list GET is sent. If it fails, verify that the existing list and page remain visible with a stale-data warning. Verify that Retry Refresh sends one new list GET and that a successful response updates the visible records and clears the warning.
+- When canceling an unconfirmed create, verify the user sees that the record may already have been saved, the dialog closes without a write request, and one immediate list GET is sent. If it fails, verify that the existing results, criteria, and page remain visible with a stale-data warning. Verify that Retry Refresh sends one new list GET and that a successful response updates the results, preserves both criteria, corrects the page if needed, and clears the warning.
 - While a list refresh is pending, verify Add Patient and Edit are disabled and that the user can still view and paginate the loaded records. Verify Add Patient and Edit become available again after either a successful or failed refresh.
-- Pagination uses a fixed page size of 10 patients, with no page size selector.
-- The default PrimeVue paginator displays the correct records for each page, including partial last pages and empty lists. Its built-in navigation respects page boundaries. No custom page report, navigation template, or empty-list pagination text is required.
-- Pagination includes `Churned` patients and remains consistent after creating or editing a patient.
+- Verify the default criteria, case-insensitive full-name substrings, adjacent name prefixes, trimmed and whitespace-only input, and exact status matching. Verify that changing or clearing either criterion preserves the other, returns to page one, and sends no list request. Use records across multiple pages to verify combined criteria apply before pagination and preserve newest-first order. Distinguish no matches from an empty patient list.
+- Verify that the built-in PrimeVue paginator shows 10 matching patients per page, visible First, Previous, Next, and Last buttons, and numbered page links. Cover disabled controls at the boundaries, partial last pages, and empty results.
 - Editing a patient persists changes and displays the updated information. Submit two complete edits based on the same starting record and verify the last successful write determines all editable fields.
 - Invalid names, dates, statuses, missing required fields, incorrect runtime field types, non-object request bodies, and unknown fields are rejected by server-side validation.
 - Optional middle names are accepted. Missing or blank middle names are stored and returned as an empty string; an existing middle name can be cleared through PUT.
@@ -258,7 +255,7 @@ Prioritize focused tests over broad coverage targets. Verify that:
 - POST and PUT apply the same patient body validation rules. PUT preserves the ID and `createdAt` and never creates a missing patient.
 - Date-of-birth values remain unchanged when creating, viewing, and editing across timezones. Test that the local calendar date is accepted and the next local day is rejected near midnight in different timezones. Verify leap-day handling for both a leap year and a non-leap year.
 - While saving, duplicate submissions, form edits, Cancel, Escape, the close button, and backdrop dismissal are disabled. A failed save retains the inputs and restores the actions appropriate to its outcome.
-- Changing a patient's status to `Churned` preserves the record, keeps it visible in the patient list, and allows subsequent viewing and editing.
+- Changing a patient's status to `Churned` preserves the record and allows subsequent viewing and editing under All statuses or Churned when the name matches.
 - Missing patient IDs return 404.
 - Loading, empty, and error states work correctly.
 - Saved data remains available after a page refresh and can be retained across normal emulator restarts using import/export. A page refresh discards any unconfirmed create's retry data, so a subsequent submission uses a new UUID.
@@ -282,7 +279,7 @@ Run relevant tests, type checks, and builds before considering the MVP complete.
 - Provide an optional, repeatable seed command with fictional patients covering all four statuses and including `createdAt` timestamps. Use the fixed `seed-` IDs to create missing seed records and leave existing documents untouched.
 - Local backend and seed commands read the checked-in, credential-free [backend/.env.development](backend/.env.development). Local setup requires no manually created environment file.
 - Keep the live demo URL in [README.md](README.md). Document cloud environment variables, deployment, and demo verification in the [deployment runbook](docs/public-demo.md).
-- Explain key technical decisions, assumptions, trade-offs, and known limitations concisely in README.md, including the summary-only list, fresh detail requests, newest-first ordering, local state updates after confirmed saves (and their lack of cross-client synchronization), and the difficulty of distinguishing identical names without opening details.
+- Explain key technical decisions, assumptions, trade-offs, and known limitations concisely in README.md, including the summary-only list, client-side name search and status filtering, newest-first pagination, fresh detail requests, local state updates after confirmed saves, and the difficulty of distinguishing identical names without opening details.
 - State that the MVP is not production-ready and must not be used with real patient information.
 
 ## 10. Out of Scope
@@ -293,7 +290,7 @@ Do not implement the following unless explicitly requested:
 - Patient duplicate detection across separate creation operations.
 - Authentication, authorization, or multiple user roles.
 - Provider accounts or multi-tenant data isolation.
-- Search, filtering, user-controlled sorting, or server-side pagination. Fixed newest-first ordering and client-side pagination are required as part of FR-02.
+- Server-side search, filtering, or pagination, and user-controlled sorting. FR-02 uses client-side full-name search, single-status filtering, and fixed newest-first pagination.
 - Dashboards, analytics, or status statistics.
 - Appointments, medical records, billing, or insurance management.
 - Audit history, notifications, or real-time synchronization.
