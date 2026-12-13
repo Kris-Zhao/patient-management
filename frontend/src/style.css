@@ -77,6 +77,10 @@ body {
   gap: 0.5rem;
 }
 
+.row-actions > .p-button {
+  inline-size: 3.5rem;
+}
+
 .patient-dialog {
   width: min(34rem, calc(100vw - 2rem));
 }
